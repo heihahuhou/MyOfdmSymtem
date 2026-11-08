@@ -2,6 +2,20 @@
 
 所有对用户可见的变更都记录在此。版本号遵循 `主.次.修订`：里程碑完成升"次"位，同一里程碑内的修复升"修订"位。每个版本对应一个 git tag，便于回退。
 
+## [0.2.1] — 2024（M3: PUSCH DFT-s-OFDM）
+
+### 新增
+- **PUSCH transform precoding（DFT-s-OFDM）**：`--transform-precoding 1` 或在 JSON 里 `"transform_precoding": true`。
+  - 发射：QAM 符号 → 每符号 DFT（1/sqrt(M) 归一化）→ 映射子载波；DMRS 覆盖全部子载波。
+  - 接收：逐子载波 MMSE 均衡 → IDFT（酉变换）→ 软解调，噪声方差取子载波平均。
+  - `res.sim_type` 记为 `pusch_coded`。
+
+### 修复
+- transform precoding 路径最初漏了频域平滑，信道估计噪声未抑制导致 ~3-4dB 损失（8dB 时 BLER 仍为 1）。补上 `moving_average_frequency` 后与 PDSCH 持平（7.5dB BLER 0.51 vs PDSCH 0.62，因全子载波导频更密而略优）。
+
+### 验证
+- 40 cases, 0 failed；PDSCH 无回归（8dB BLER=0）。
+
 ## [0.2.0] — 2024（M2 信道编码族 + M3 PDSCH 链路）
 
 ### 新增

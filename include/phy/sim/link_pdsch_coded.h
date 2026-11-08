@@ -22,6 +22,7 @@ struct PdschCodedConfig : LinkConfig {
   std::string fade_mode{"per_slot"};
   int ldpc_iter{20};              // LDPC decoder iterations
   int max_retx{0};                // max HARQ retransmissions (0 = no HARQ, RV0 only)
+  bool transform_precoding{false};  // PUSCH DFT-s-OFDM: DFT-precoded data + full-subcarrier DMRS
 };
 
 SweepResult run_pdsch_coded_sweep(const PdschCodedConfig& cfg, bool verbose = true);

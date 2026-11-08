@@ -121,7 +121,8 @@ bool apply_cli(sim::LinkConfig& cfg, const std::map<std::string, std::string>& k
         cfg.snr_stop_db = b;
         cfg.snr_step_db = c;
       } else if (k == "config" || k == "sim" || k == "channel" || k == "doppler" || k == "ds" || k == "dmrs-l0" ||
-                 k == "fade-mode" || k == "est-smooth" || k == "code-rate" || k == "ldpc-iter" || k == "max-retx") {
+                 k == "fade-mode" || k == "est-smooth" || k == "code-rate" || k == "ldpc-iter" || k == "max-retx" ||
+                 k == "transform-precoding") {
         // handled elsewhere (apply_pdsch_cli / main)
       } else {
         err = "unknown option --" + k;
@@ -311,6 +312,7 @@ int main(int argc, char** argv) {
         if (v.has("code_rate")) cfg.code_rate = v["code_rate"].as_double(cfg.code_rate);
         if (v.has("ldpc_iter")) cfg.ldpc_iter = v["ldpc_iter"].as_int(cfg.ldpc_iter);
         if (v.has("max_retx")) cfg.max_retx = v["max_retx"].as_int(cfg.max_retx);
+        if (v.has("transform_precoding")) cfg.transform_precoding = v["transform_precoding"].as_bool(cfg.transform_precoding);
       } catch (const std::exception& e) { std::cerr << "config error: " << e.what() << "\n"; return 1; }
     }
     std::string err;
@@ -323,6 +325,8 @@ int main(int argc, char** argv) {
     if (const auto it = kv.find("code-rate"); it != kv.end()) cfg.code_rate = std::stod(it->second);
     if (const auto it = kv.find("ldpc-iter"); it != kv.end()) cfg.ldpc_iter = std::stoi(it->second);
     if (const auto it = kv.find("max-retx"); it != kv.end()) cfg.max_retx = std::stoi(it->second);
+    if (const auto it = kv.find("transform-precoding"); it != kv.end())
+      cfg.transform_precoding = (it->second == "1" || it->second == "on" || it->second == "true");
     finalize_common(cfg);
     if (cfg.ofdm.occupied_sc() > cfg.ofdm.n_fft) { std::cerr << "occupied subcarriers exceed FFT size\n"; return 1; }
 

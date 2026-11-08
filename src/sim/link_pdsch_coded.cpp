@@ -14,6 +14,7 @@
 #include "phy/coding/ldpc.h"
 #include "phy/coding/segment.h"
 #include "phy/common/mathx.h"
+#include "phy/dsp/fft.h"
 #include "phy/est/channel_estimation.h"
 #include "phy/nr/dmrs.h"
 #include "phy/nr/modulation.h"
@@ -35,6 +36,21 @@ int per_cb_E(int c, int C, int G, int Qm) {
   return (c < C - rem) ? Qm * base : Qm * (base + 1);
 }
 
+// PUSCH-style DM-RS covering every subcarrier (QPSK from the Gold sequence). Used for
+// transform precoding, where comb-2 pilots + frequency interpolation would distort the
+// DFT-precoded data.
+void pusch_dmrs_full(int n_sc, cvec& out) {
+  const std::uint32_t c_init = ((1u << 17) * 15u) & ((1u << 31) - 1u);
+  nr::GoldSequence g(c_init);
+  const float kInvSqrt2 = 1.f / std::sqrt(2.f);
+  out.resize(static_cast<std::size_t>(n_sc));
+  for (int m = 0; m < n_sc; ++m) {
+    const float b0 = 1.f - 2.f * static_cast<float>(g.next());
+    const float b1 = 1.f - 2.f * static_cast<float>(g.next());
+    out[static_cast<std::size_t>(m)] = cf(kInvSqrt2 * b0, kInvSqrt2 * b1);
+  }
+}
+
 }  // namespace
 
 SweepResult run_pdsch_coded_sweep(const PdschCodedConfig& cfg, bool verbose) {
@@ -53,7 +69,8 @@ SweepResult run_pdsch_coded_sweep(const PdschCodedConfig& cfg, bool verbose) {
   const coding::LdpcSegInfo seg = coding::ldpc_segmentation_info(B, bgn);
 
   SweepResult res;
-  res.sim_type = cfg.max_retx > 0 ? "pdsch_coded_harq" : "pdsch_coded";
+  res.sim_type = cfg.transform_precoding ? "pusch_coded"
+                                         : (cfg.max_retx > 0 ? "pdsch_coded_harq" : "pdsch_coded");
   res.name = cfg.name;
   res.qam = nr::qam_to_string(cfg.qam);
   res.mu = cfg.ofdm.mu;
@@ -121,8 +138,13 @@ SweepResult run_pdsch_coded_sweep(const PdschCodedConfig& cfg, bool verbose) {
 
         tx_grid.resize(n_sym, n_sc);
         for (auto& v : tx_grid.data) v = cf(0.f, 0.f);
-        nr::pdsch_dmrs_type1(nr::DmrsConfig{0, 0, l0}, static_cast<int>(slots), n_sc, tx_pilots);
-        for (std::size_t m = 0; m < half; ++m) tx_grid.at(l0, static_cast<int>(2 * m)) = tx_pilots[m];
+        if (cfg.transform_precoding) {
+          pusch_dmrs_full(n_sc, tx_pilots);
+          for (int k = 0; k < n_sc; ++k) tx_grid.at(l0, k) = tx_pilots[static_cast<std::size_t>(k)];
+        } else {
+          nr::pdsch_dmrs_type1(nr::DmrsConfig{0, 0, l0}, static_cast<int>(slots), n_sc, tx_pilots);
+          for (std::size_t m = 0; m < half; ++m) tx_grid.at(l0, static_cast<int>(2 * m)) = tx_pilots[m];
+        }
         {
           std::size_t s = 0;
           for (int l = 0; l < n_sym; ++l) {
@@ -138,6 +160,18 @@ SweepResult run_pdsch_coded_sweep(const PdschCodedConfig& cfg, bool verbose) {
             }
           }
         }
+        // transform precoding (DFT-s-OFDM): DFT each data symbol, normalized by 1/sqrt(M)
+        if (cfg.transform_precoding) {
+          dsp::Fft dft(static_cast<std::size_t>(n_sc));
+          std::vector<cf> buf(static_cast<std::size_t>(n_sc));
+          const float scale = 1.f / std::sqrt(static_cast<float>(n_sc));
+          for (int l = 0; l < n_sym; ++l) {
+            if (l == l0) continue;
+            for (int k = 0; k < n_sc; ++k) buf[static_cast<std::size_t>(k)] = tx_grid.at(l, k);
+            dft.forward(buf.data());
+            for (int k = 0; k < n_sc; ++k) tx_grid.at(l, k) = buf[static_cast<std::size_t>(k)] * scale;
+          }
+        }
 
         // ---- channel ----
         if (fading && cfg.fade_mode == "per_slot")
@@ -148,24 +182,55 @@ SweepResult run_pdsch_coded_sweep(const PdschCodedConfig& cfg, bool verbose) {
         nr::ofdm_demodulate(cfg.ofdm, time_sig, rx_grid);
 
         // ---- RX: channel estimation ----
-        rx_pilots.resize(half);
-        for (std::size_t m = 0; m < half; ++m) rx_pilots[m] = rx_grid.at(l0, static_cast<int>(2 * m));
-        est::ls_estimate(rx_pilots, tx_pilots, h_pilots);
-        est::moving_average_frequency(h_pilots, cfg.est_smooth, h_smooth);
-        est::interp_frequency_even(h_smooth, h_all);
+        if (cfg.transform_precoding) {
+          // full-subcarrier pilots -> LS, then frequency smoothing (channel is smooth in f)
+          rx_pilots.resize(static_cast<std::size_t>(n_sc));
+          for (int k = 0; k < n_sc; ++k) rx_pilots[static_cast<std::size_t>(k)] = rx_grid.at(l0, k);
+          est::ls_estimate(rx_pilots, tx_pilots, h_pilots);
+          est::moving_average_frequency(h_pilots, cfg.est_smooth, h_smooth);
+          h_all = h_smooth;
+        } else {
+          rx_pilots.resize(half);
+          for (std::size_t m = 0; m < half; ++m) rx_pilots[m] = rx_grid.at(l0, static_cast<int>(2 * m));
+          est::ls_estimate(rx_pilots, tx_pilots, h_pilots);
+          est::moving_average_frequency(h_pilots, cfg.est_smooth, h_smooth);
+          est::interp_frequency_even(h_smooth, h_all);
+        }
 
         // ---- RX: soft demod ----
         std::vector<float> llr(static_cast<std::size_t>(G));
         std::size_t bitpos = 0;
+        std::vector<cf> eqbuf(static_cast<std::size_t>(n_sc));
+        std::vector<float> nvbuf(static_cast<std::size_t>(n_sc));
+        dsp::Fft dft_rx(static_cast<std::size_t>(n_sc));
         for (int l = 0; l < n_sym; ++l) {
           if (l == l0) continue;
           for (int k = 0; k < n_sc; ++k) {
             const float h2 = std::norm(h_all[static_cast<std::size_t>(k)]);
             const float denom = h2 + noise_var;
-            const cf eq = std::conj(h_all[static_cast<std::size_t>(k)]) * rx_grid.at(l, k) / denom;
-            const float nv = noise_var / std::max(h2, 1e-12f);
-            nr::qam_llr(&eq, 1, cfg.qam, nv, &llr[bitpos], cfg.bit_order);
-            bitpos += static_cast<std::size_t>(Qm);
+            eqbuf[static_cast<std::size_t>(k)] = std::conj(h_all[static_cast<std::size_t>(k)]) * rx_grid.at(l, k) / denom;
+            nvbuf[static_cast<std::size_t>(k)] = noise_var / std::max(h2, 1e-12f);
+          }
+          if (cfg.transform_precoding) {
+            // inverse transform: (1/sqrt(M)) * IDFT of the equalized subcarriers
+            dft_rx.inverse(eqbuf.data());  // (1/M) * sum
+            const float sc = std::sqrt(static_cast<float>(n_sc));
+            float nv_avg = 0.f;
+            for (int k = 0; k < n_sc; ++k) {
+              eqbuf[static_cast<std::size_t>(k)] *= sc;
+              nv_avg += nvbuf[static_cast<std::size_t>(k)];
+            }
+            nv_avg /= static_cast<float>(n_sc);
+            for (int k = 0; k < n_sc; ++k) {
+              nr::qam_llr(&eqbuf[static_cast<std::size_t>(k)], 1, cfg.qam, nv_avg, &llr[bitpos], cfg.bit_order);
+              bitpos += static_cast<std::size_t>(Qm);
+            }
+          } else {
+            for (int k = 0; k < n_sc; ++k) {
+              nr::qam_llr(&eqbuf[static_cast<std::size_t>(k)], 1, cfg.qam, nvbuf[static_cast<std::size_t>(k)], &llr[bitpos],
+                          cfg.bit_order);
+              bitpos += static_cast<std::size_t>(Qm);
+            }
           }
         }
         // de-scramble
