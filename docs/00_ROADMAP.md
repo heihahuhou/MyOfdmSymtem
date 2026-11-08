@@ -57,8 +57,10 @@
 - ✅ **PDSCH 编码链路**：TB→CRC24A→分段→LDPC→速率匹配→加扰→QAM→DMRS→OFDM→信道→估计→软解调→逆过程→BLER（AWGN + EPA 验证）。
 - ✅ **HARQ 增量冗余软合并**：多 RV + LLR 累积 + 早期终止。
 - ✅ **PUSCH**（DFT-s-OFDM transform precoding：QAM→DFT→子载波，接收 IDFT 后软解调；全子载波 DMRS）。
+- ✅ **PSS/SSS + SSB 小区搜索**：127 长序列、SSB 网格映射、相关检测 (N_ID1,N_ID2)，检测失败率曲线（AWGN/EPA）。
+- ⏳ **PBCH**（BCH 传输块 → CRC11 → Polar → 加扰 → QPSK → 240 RE + PBCH DMRS，含 MIB 解码）。
 - ⏳ **PDCCH**（DCI 编码、CCE/REG 交织、聚合等级、盲检）、**PUCCH**（format 0/1/2/3/4）。
-- ⏳ **PBCH / SSB**（PSS/SSS 序列、Polar、波束扫描）、**PRACH**（ZC 前导生成 + 检测 + TA 估计）。
+- ⏳ **PRACH**（ZC 前导生成 + 检测 + TA 估计）。
 
 ---
 

@@ -2,6 +2,18 @@
 
 所有对用户可见的变更都记录在此。版本号遵循 `主.次.修订`：里程碑完成升"次"位，同一里程碑内的修复升"修订"位。每个版本对应一个 git tag，便于回退。
 
+## [0.2.2] — 2024（M3: PSS/SSS + SSB 小区搜索）
+
+### 新增
+- **PSS / SSS 序列**（38.211 7.4.2.2/7.4.2.3）：127 长 BPSK 基序列由 `tools/gen_ssb_tables.py` 从 5G Toolbox `nrPSS.m`/`nrSSS.m` 精确提取，生成 `include/phy/nr/ssb_tables.h`。
+- **SSB 网格映射**：`ssb_place_pss_sss` 把 PSS（符号 0）/SSS（符号 2）放到 127 个子载波窗口。
+- **小区搜索**：`ssb_detect_cell_id` 用相关检测恢复 (N_ID1, N_ID2) → Ncellid（3×336 = 1008 个候选）。
+- **新链路 `ssb_search`**：SSB 波形 → CP-OFDM → 信道 → AWGN → PSS/SSS 提取 → 小区搜索 → 检测失败率 vs SNR。
+
+### 验证
+- 42 cases, 0 failed（新增 `ssb_pss_sss_structure`、`ssb_cell_search_awgn`）。
+- 检测性能：AWGN 下 -14dB 失败率 0.62 → -6dB 降到 0；EPA 衰落下 3dB 归零（127 长相关积分 ~21dB 增益，符合理论）。
+
 ## [0.2.1] — 2024（M3: PUSCH DFT-s-OFDM）
 
 ### 新增

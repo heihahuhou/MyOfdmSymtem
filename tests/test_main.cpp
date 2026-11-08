@@ -25,6 +25,8 @@
 #include "phy/nr/modulation.h"
 #include "phy/nr/ofdm.h"
 #include "phy/nr/sequence.h"
+#include "phy/nr/ssb.h"
+#include "phy/nr/ssb_tables.h"
 #include "phy/sim/link_ofdm_awgn.h"
 #include "phy/sim/link_pdsch.h"
 
@@ -946,6 +948,62 @@ TEST(ldpc_rate_match_roundtrip) {
     for (int i = 0; i < tc.K; ++i) errs += (dec[static_cast<std::size_t>(i)] != info[static_cast<std::size_t>(i)]);
     if (errs) std::printf("    [bgn%d K%d F%d E%d rv%d Qm%d] errs=%d\n", tc.bgn, tc.K, tc.F, tc.E, tc.rv, tc.Qm, errs);
     CHECK(errs == 0);
+  }
+}
+
+TEST(ssb_pss_sss_structure) {
+  std::vector<std::int8_t> pss, sss;
+  for (int ncellid : {0, 1, 2, 3, 500, 1007}) {
+    nr::pss_sequence(ncellid, pss);
+    nr::sss_sequence(ncellid, sss);
+    CHECK(pss.size() == 127);
+    CHECK(sss.size() == 127);
+    for (auto v : pss) CHECK(v == 1 || v == -1);
+    for (auto v : sss) CHECK(v == 1 || v == -1);
+  }
+  // PSS depends only on N_ID2 = ncellid mod 3
+  std::vector<std::int8_t> a, b;
+  nr::pss_sequence(0, a);
+  nr::pss_sequence(3, b);
+  CHECK(a == b);
+  nr::pss_sequence(1, a);
+  nr::pss_sequence(4, b);
+  CHECK(a == b);
+  nr::pss_sequence(0, a);
+  nr::pss_sequence(1, b);
+  CHECK(a != b);
+
+  // SSS depends on the full cell ID
+  nr::sss_sequence(0, a);
+  nr::sss_sequence(3, b);
+  CHECK(a != b);
+
+  // ncellid = 0 -> SSS = d_sss0 .* d_sss1
+  nr::sss_sequence(0, a);
+  for (int n = 0; n < 127; ++n)
+    CHECK(a[static_cast<std::size_t>(n)] ==
+          static_cast<std::int8_t>(nr::ssb_tables::d_sss0[static_cast<std::size_t>(n)] *
+                                   nr::ssb_tables::d_sss1[static_cast<std::size_t>(n)]));
+}
+
+TEST(ssb_cell_search_awgn) {
+  rnd::Rng rng(123);
+  const float noise_var = 0.5f;  // challenging: length-127 correlation over noise
+  const float sigma = std::sqrt(noise_var * 0.5f);
+  for (int trial = 0; trial < 5; ++trial) {
+    const int ncellid_true = (trial * 197 + 13) % 1008;
+    std::vector<std::int8_t> pss, sss;
+    nr::pss_sequence(ncellid_true, pss);
+    nr::sss_sequence(ncellid_true, sss);
+    cvec pss_rx(127), sss_rx(127);
+    for (int n = 0; n < 127; ++n) {
+      pss_rx[static_cast<std::size_t>(n)] = cf(static_cast<float>(pss[static_cast<std::size_t>(n)]) + sigma * rng.gauss(),
+                                               sigma * rng.gauss());
+      sss_rx[static_cast<std::size_t>(n)] = cf(static_cast<float>(sss[static_cast<std::size_t>(n)]) + sigma * rng.gauss(),
+                                               sigma * rng.gauss());
+    }
+    const nr::CellIdResult r = nr::ssb_detect_cell_id(pss_rx, sss_rx);
+    CHECK(r.ncellid == ncellid_true);
   }
 }
 

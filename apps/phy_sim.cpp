@@ -19,6 +19,7 @@
 #include "phy/sim/link_ofdm_awgn.h"
 #include "phy/sim/link_pdsch.h"
 #include "phy/sim/link_pdsch_coded.h"
+#include "phy/sim/link_ssb.h"
 
 namespace fs = std::filesystem;
 using namespace phy;
@@ -122,7 +123,7 @@ bool apply_cli(sim::LinkConfig& cfg, const std::map<std::string, std::string>& k
         cfg.snr_step_db = c;
       } else if (k == "config" || k == "sim" || k == "channel" || k == "doppler" || k == "ds" || k == "dmrs-l0" ||
                  k == "fade-mode" || k == "est-smooth" || k == "code-rate" || k == "ldpc-iter" || k == "max-retx" ||
-                 k == "transform-precoding") {
+                 k == "transform-precoding" || k == "ncellid") {
         // handled elsewhere (apply_pdsch_cli / main)
       } else {
         err = "unknown option --" + k;
@@ -347,6 +348,52 @@ int main(int argc, char** argv) {
     return write_outputs(out_dir, res) ? 0 : 1;
   }
 
-  std::cerr << "unknown sim type: " << sim_type << " (use ofdm_awgn, pdsch_tdl or pdsch_coded)\n";
+  if (sim_type == "ssb_search") {
+    sim::SsbSearchConfig cfg;
+    cfg.ofdm.n_fft = 0;
+    cfg.ofdm.mu = 1;
+    cfg.ofdm.n_rb = 20;
+    cfg.ofdm.n_sym = 4;
+    cfg.min_slots = 200;
+
+    if (!config_path.empty()) {
+      json::Value v;
+      std::string err;
+      if (!json::load_file(config_path, v, err)) { std::cerr << err << "\n"; return 1; }
+      try {
+        apply_ofdm_json(cfg, v);
+        const json::Value& ch = v["channel"];
+        if (ch.has("type")) cfg.channel = ch["type"].as_string(cfg.channel);
+        if (ch.has("doppler_hz")) cfg.doppler_hz = ch["doppler_hz"].as_double(cfg.doppler_hz);
+        if (ch.has("delay_spread_ns")) cfg.delay_spread_ns = ch["delay_spread_ns"].as_double(cfg.delay_spread_ns);
+        if (v.has("ncellid")) cfg.true_ncellid = v["ncellid"].as_int(cfg.true_ncellid);
+      } catch (const std::exception& e) { std::cerr << "config error: " << e.what() << "\n"; return 1; }
+    }
+    std::string err;
+    if (!apply_cli(cfg, kv, out_dir, err)) { std::cerr << err << "\n"; return 2; }
+    if (const auto it = kv.find("channel"); it != kv.end()) cfg.channel = it->second;
+    if (const auto it = kv.find("doppler"); it != kv.end()) cfg.doppler_hz = std::stod(it->second);
+    if (const auto it = kv.find("ds"); it != kv.end()) cfg.delay_spread_ns = std::stod(it->second);
+    if (const auto it = kv.find("ncellid"); it != kv.end()) cfg.true_ncellid = std::stoi(it->second);
+    finalize_common(cfg);
+
+    std::printf("PHYSim %s\n", kVersion);
+    std::printf("link  : %s\nwave  : CP-OFDM, mu=%d (%.0f kHz), n_fft=%d, n_rb=%d, n_sym=%d\n", cfg.name.c_str(),
+                cfg.ofdm.mu, cfg.ofdm.scs_khz(), cfg.ofdm.n_fft, cfg.ofdm.n_rb, cfg.ofdm.n_sym);
+    std::printf("ssb   : ncellid=%d, channel=%s (doppler %.1f Hz, ds %.0f ns)\n", cfg.true_ncellid,
+                cfg.channel.c_str(), cfg.doppler_hz, cfg.delay_spread_ns);
+    std::printf("sweep : SNR %.1f..%.1f dB step %.1f, trials/pt=%d\n\n", cfg.snr_start_db, cfg.snr_stop_db,
+                cfg.snr_step_db, cfg.min_slots);
+
+    sim::SweepResult res;
+    try { res = sim::run_ssb_search_sweep(cfg, true); }
+    catch (const std::exception& e) { std::cerr << "simulation failed: " << e.what() << "\n"; return 1; }
+    std::printf("\n%s", sim::console_table(res).c_str());
+    std::printf("\nelapsed %.2f s\n", res.elapsed_s);
+    return write_outputs(out_dir, res) ? 0 : 1;
+  }
+
+  std::cerr << "unknown sim type: " << sim_type
+            << " (use ofdm_awgn, pdsch_tdl, pdsch_coded or ssb_search)\n";
   return 2;
 }
