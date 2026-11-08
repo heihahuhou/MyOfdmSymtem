@@ -1,0 +1,16 @@
+# Build artifacts
+bin/
+obj/
+
+# Simulation outputs
+results/
+
+# Editor / OS
+.vs/
+.vscode/
+*.user
+*.o
+*.obj
+*.exe
+.DS_Store
+Thumbs.db

@@ -1,0 +1,965 @@
+// tests/test_main.cpp
+// Minimal self-made test framework (zero dependency): TEST registers a case, CHECK records a failure.
+// Can be replaced by Catch2/GoogleTest later (see docs/01_ARCHITECTURE.md test strategy).
+#include <cmath>
+#include <cstdio>
+#include <fstream>
+#include <functional>
+#include <string>
+#include <vector>
+
+#include "phy/common/json.h"
+#include "phy/common/mathx.h"
+#include "phy/common/random.h"
+#include "phy/channel/delay_line.h"
+#include "phy/coding/conv.h"
+#include "phy/coding/crc.h"
+#include "phy/coding/ldpc.h"
+#include "phy/coding/nr_tables.h"
+#include "phy/coding/polar.h"
+#include "phy/coding/segment.h"
+#include "phy/coding/turbo.h"
+#include "phy/dsp/fft.h"
+#include "phy/est/channel_estimation.h"
+#include "phy/nr/dmrs.h"
+#include "phy/nr/modulation.h"
+#include "phy/nr/ofdm.h"
+#include "phy/nr/sequence.h"
+#include "phy/sim/link_ofdm_awgn.h"
+#include "phy/sim/link_pdsch.h"
+
+namespace {
+
+struct TestCase {
+  const char* name;
+  void (*fn)();
+};
+
+std::vector<TestCase>& registry() {
+  static std::vector<TestCase> r;
+  return r;
+}
+
+int g_failures = 0;
+
+struct Registrar {
+  Registrar(const char* n, void (*f)()) { registry().push_back({n, f}); }
+};
+
+}  // namespace
+
+#define TEST(name)                                                    \
+  static void name();                                                 \
+  static ::Registrar reg_##name(#name, name);                         \
+  static void name()
+
+#define CHECK(cond)                                                              \
+  do {                                                                           \
+    if (!(cond)) {                                                               \
+      std::printf("    FAIL  %s:%d  CHECK(%s)\n", __FILE__, __LINE__, #cond);    \
+      ++g_failures;                                                              \
+    }                                                                            \
+  } while (0)
+
+#define CHECK_NEAR(a, b, tol)                                                                                   \
+  do {                                                                                                          \
+    const double _va = (a), _vb = (b), _vt = (tol);                                                             \
+    if (!(std::fabs(_va - _vb) <= _vt)) {                                                                       \
+      std::printf("    FAIL  %s:%d  |%g - %g| > %g\n", __FILE__, __LINE__, _va, _vb, _vt);                      \
+      ++g_failures;                                                                                             \
+    }                                                                                                           \
+  } while (0)
+
+using namespace phy;
+
+// ---------------------------------------------------------------- FFT
+
+static void naive_dft(const double* xr, const double* xi, int n, double* yr, double* yi, bool forward) {
+  const double sign = forward ? -1.0 : 1.0;
+  const double w0 = sign * 2.0 * kPiD / n;
+  for (int k = 0; k < n; ++k) {
+    double ar = 0, ai = 0;
+    for (int t = 0; t < n; ++t) {
+      const double ang = w0 * k * t;
+      const double c = std::cos(ang), s = std::sin(ang);
+      ar += xr[t] * c - xi[t] * s;
+      ai += xr[t] * s + xi[t] * c;
+    }
+    yr[k] = forward ? ar : ar / n;
+    yi[k] = forward ? ai : ai / n;
+  }
+}
+
+TEST(fft_matches_naive_dft) {
+  rnd::Rng rng(1234);
+  for (int n : {8, 16, 64, 128}) {
+    dsp::Fft fft(static_cast<std::size_t>(n));
+    cvec x(static_cast<std::size_t>(n));
+    for (auto& v : x) v = rng.cgauss();
+
+    std::vector<double> xr(n), xi(n), yr(n), yi(n);
+    for (int i = 0; i < n; ++i) {
+      xr[i] = x[i].real();
+      xi[i] = x[i].imag();
+    }
+    naive_dft(xr.data(), xi.data(), n, yr.data(), yi.data(), true);
+
+    cvec y = x;
+    fft.forward(y.data());
+    double max_err = 0;
+    for (int i = 0; i < n; ++i) {
+      max_err = std::max(max_err, std::fabs(double(y[i].real()) - yr[i]));
+      max_err = std::max(max_err, std::fabs(double(y[i].imag()) - yi[i]));
+    }
+    CHECK(max_err < 1e-3);
+  }
+}
+
+TEST(fft_roundtrip) {
+  rnd::Rng rng(99);
+  dsp::Fft fft(1024);
+  cvec x(1024), x0;
+  for (auto& v : x) v = rng.cgauss();
+  x0 = x;
+  fft.forward(x.data());
+  fft.inverse(x.data());
+  double max_err = 0;
+  for (std::size_t i = 0; i < x.size(); ++i) max_err = std::max(max_err, double(std::abs(x[i] - x0[i])));
+  CHECK(max_err < 1e-4);
+}
+
+TEST(fft_dc_impulse) {
+  dsp::Fft fft(64);
+  cvec x(64, cf(0.f, 0.f));
+  x[0] = cf(1.f, 0.f);
+  fft.forward(x.data());
+  double max_dev = 0;
+  for (const auto& v : x) max_dev = std::max(max_dev, double(std::abs(v - cf(1.f, 0.f))));
+  CHECK(max_dev < 1e-5);
+}
+
+// ---------------------------------------------------------------- OFDM
+
+TEST(cp_lengths_match_38_211) {
+  // mu=0, n_fft=2048: normal 144, first symbol 160 (matches LTE 36.211)
+  CHECK(nr::cp_samples(2048, 0, 0) == 160);
+  CHECK(nr::cp_samples(2048, 0, 1) == 144);
+  CHECK(nr::cp_samples(2048, 0, 7) == 160);
+  // mu=1, n_fft=2048：72+32=... -> 144/176
+  CHECK(nr::cp_samples(2048, 1, 0) == 176);
+  CHECK(nr::cp_samples(2048, 1, 1) == 144);
+  // mu=1, n_fft=4096
+  CHECK(nr::cp_samples(4096, 1, 0) == 352);
+  CHECK(nr::cp_samples(4096, 1, 1) == 288);
+}
+
+TEST(ofdm_roundtrip_noiseless) {
+  nr::OfdmParams p;
+  p.n_fft = 512;
+  p.mu = 1;
+  p.n_rb = 20;
+  p.n_sym = 14;
+
+  rnd::Rng rng(7);
+  nr::OfdmGrid tx, rx;
+  tx.resize(p.n_sym, p.occupied_sc());
+  for (auto& v : tx.data) v = rng.cgauss();
+
+  cvec time;
+  nr::ofdm_modulate(p, tx, time);
+  CHECK(time.size() == static_cast<std::size_t>(p.slot_samples()));
+
+  nr::ofdm_demodulate(p, time, rx);
+  double max_err = 0;
+  for (std::size_t i = 0; i < tx.data.size(); ++i) max_err = std::max(max_err, double(std::abs(tx.data[i] - rx.data[i])));
+  CHECK(max_err < 1e-3);
+}
+
+TEST(ofdm_guard_band_is_zero_energy) {
+  nr::OfdmParams p;
+  p.n_fft = 256;
+  p.mu = 0;
+  p.n_rb = 10;  // 120 occupied subcarriers, leaving guard bands
+  p.n_sym = 2;
+
+  nr::OfdmGrid tx;
+  tx.resize(p.n_sym, p.occupied_sc());
+  for (auto& v : tx.data) v = cf(1.f, 0.f);
+
+  cvec time;
+  nr::ofdm_modulate(p, tx, time);
+  // guard band must carry no energy: check the unused bins recovered from the REs
+  nr::OfdmGrid rx;
+  nr::ofdm_demodulate(p, time, rx);
+  double err = 0;
+  for (std::size_t i = 0; i < tx.data.size(); ++i) err = std::max(err, double(std::abs(rx.data[i] - cf(1.f, 0.f))));
+  CHECK(err < 1e-3);
+}
+
+// ---------------------------------------------------------------- modulation
+
+TEST(qam_unit_average_power) {
+  for (auto q : {nr::Qam::kQPSK, nr::Qam::kQAM16, nr::Qam::kQAM64, nr::Qam::kQAM256}) {
+    const int bps = nr::qam_bits(q);
+    const int n_sym = 1 << bps;  // iterate over all constellation points
+    bvec bits(static_cast<std::size_t>(n_sym * bps));
+    for (int s = 0; s < n_sym; ++s)
+      for (int b = 0; b < bps; ++b) bits[static_cast<std::size_t>(s * bps + b)] = static_cast<std::uint8_t>((s >> (bps - 1 - b)) & 1);
+
+    cvec sym(static_cast<std::size_t>(n_sym));
+    nr::qam_modulate(bits, static_cast<std::size_t>(n_sym), q, sym.data());
+    double power = 0;
+    for (const auto& v : sym) power += double(std::norm(v));
+    power /= n_sym;
+    CHECK_NEAR(power, 1.0, 1e-5);
+  }
+}
+
+TEST(qam_constellation_is_gray_adjacent) {
+  // adjacent constellation points must differ by exactly 1 bit (Gray); verify per nearest neighbour
+  for (auto q : {nr::Qam::kQAM16, nr::Qam::kQAM64, nr::Qam::kQAM256}) {
+    const int bps = nr::qam_bits(q);
+    const int n_sym = 1 << bps;
+    bvec bits(static_cast<std::size_t>(n_sym * bps));
+    for (int s = 0; s < n_sym; ++s)
+      for (int b = 0; b < bps; ++b) bits[static_cast<std::size_t>(s * bps + b)] = static_cast<std::uint8_t>((s >> (bps - 1 - b)) & 1);
+    cvec sym(static_cast<std::size_t>(n_sym));
+    nr::qam_modulate(bits, static_cast<std::size_t>(n_sym), q, sym.data());
+
+    int bad = 0;
+    for (int i = 0; i < n_sym; ++i) {
+      double best = 1e9;
+      int best_j = -1;
+      for (int j = 0; j < n_sym; ++j) {
+        if (i == j) continue;
+        const double d = std::abs(sym[i] - sym[j]);
+        if (d < best) {
+          best = d;
+          best_j = j;
+        }
+      }
+      int diff = 0;
+      for (int b = 0; b < bps; ++b)
+        if (bits[static_cast<std::size_t>(i * bps + b)] != bits[static_cast<std::size_t>(best_j * bps + b)]) ++diff;
+      if (diff != 1) ++bad;
+    }
+    CHECK(bad == 0);
+  }
+}
+
+TEST(qam_llr_recovers_bits_without_noise) {
+  rnd::Rng rng(2024);
+  for (auto q : {nr::Qam::kQPSK, nr::Qam::kQAM16, nr::Qam::kQAM64, nr::Qam::kQAM256}) {
+    const int bps = nr::qam_bits(q);
+    const std::size_t n_sym = 512;
+    bvec bits;
+    rng.random_bits(bits, n_sym * static_cast<std::size_t>(bps));
+    cvec sym(n_sym);
+    nr::qam_modulate(bits, n_sym, q, sym.data());
+
+    std::vector<float> llr(n_sym * static_cast<std::size_t>(bps));
+    nr::qam_llr(sym.data(), n_sym, q, 1e-3f, llr.data());
+    int errs = 0;
+    for (std::size_t i = 0; i < llr.size(); ++i)
+      if (nr::llr_hard(llr[i]) != bits[i]) ++errs;
+    CHECK(errs == 0);
+  }
+}
+
+// ---------------------------------------------------------------- scrambling
+
+TEST(gold_sequence_deterministic_and_seed_dependent) {
+  nr::GoldSequence a(12345), b(12345), c(999);
+  std::vector<std::uint8_t> sa(1000), sb(1000), sc(1000);
+  a.generate(sa.data(), sa.size());
+  b.generate(sb.data(), sb.size());
+  c.generate(sc.data(), sc.size());
+  CHECK(sa == sb);
+  int diff = 0;
+  for (std::size_t i = 0; i < sa.size(); ++i) diff += (sa[i] != sc[i]);
+  CHECK(diff > 400);  // sequences with different c_init must differ significantly
+}
+
+TEST(gold_sequence_balance) {
+  nr::GoldSequence g(0);
+  const std::size_t n = 100000;
+  std::vector<std::uint8_t> s(n);
+  g.generate(s.data(), n);
+  std::size_t ones = 0;
+  for (auto v : s) ones += v;
+  const double frac = static_cast<double>(ones) / static_cast<double>(n);
+  CHECK_NEAR(frac, 0.5, 0.02);
+}
+
+TEST(zc_sequence_constant_modulus) {
+  cvec x;
+  nr::zc_sequence(839, 1, 0, x);
+  double max_dev = 0;
+  for (const auto& v : x) max_dev = std::max(max_dev, std::fabs(double(std::abs(v)) - 1.0));
+  CHECK(max_dev < 1e-5);
+  // cyclic autocorrelation: N at zero shift, ~sqrt(N) elsewhere
+  const int N = 839;
+  std::vector<double> ac(static_cast<std::size_t>(N), 0.0);
+  for (int d = 0; d < N; ++d) {
+    cf acc(0.f, 0.f);
+    for (int n = 0; n < N; ++n) acc += x[static_cast<std::size_t>(n)] * std::conj(x[static_cast<std::size_t>((n + d) % N)]);
+    ac[static_cast<std::size_t>(d)] = std::abs(acc);
+  }
+  CHECK_NEAR(ac[0], N, 1e-2);
+  double max_side = 0;
+  for (int d = 1; d < N; ++d) max_side = std::max(max_side, ac[static_cast<std::size_t>(d)]);
+  CHECK(max_side < 10.0 * std::sqrt(double(N)));
+}
+
+// ---------------------------------------------------------------- JSON
+
+TEST(json_roundtrip) {
+  const std::string text = R"({"a": 1, "b": [1,2,3], "c": {"d": "x"}, "e": true, "f": -2.5})";
+  json::Value v = json::Value::parse(text);
+  CHECK(v["a"].as_int(0) == 1);
+  CHECK(v["b"].size() == 3);
+  CHECK(v["b"].at(2).as_int(0) == 3);
+  CHECK(v["c"]["d"].as_string("") == "x");
+  CHECK(v["e"].as_bool(false) == true);
+  CHECK_NEAR(v["f"].as_double(0.0), -2.5, 1e-12);
+
+  json::Value v2 = json::Value::parse(v.dump());
+  CHECK(v2["b"].at(1).as_int(0) == 2);
+  CHECK(v2["c"]["d"].as_string("") == "x");
+}
+
+TEST(json_missing_key_is_null) {
+  json::Value v = json::Value::parse(R"({"x": 1})");
+  CHECK(v["y"].is_null());
+  CHECK(v["x"]["z"].is_null());
+  CHECK(!v.has("y"));
+}
+
+// ---------------------------------------------------------------- end-to-end sanity
+
+TEST(awgn_link_sanity_qpsk) {
+  // QPSK @ 10 dB: theory BER~=7.8e-4; only an order-of-magnitude check that the link's
+  // symbol orientation / normalization are correct
+  nr::Qam q = nr::Qam::kQPSK;
+  const int bps = nr::qam_bits(q);
+  rnd::Rng rng(555);
+  const std::size_t n_sym = 200000;
+  bvec tx;
+  rng.random_bits(tx, n_sym * static_cast<std::size_t>(bps));
+  cvec sym(n_sym);
+  nr::qam_modulate(tx, n_sym, q, sym.data());
+
+  const float noise_var = 0.1f;  // 10 dB
+  for (auto& v : sym) {
+    const float sigma = std::sqrt(0.5f * noise_var);
+    v += cf(sigma * rng.gauss(), sigma * rng.gauss());
+  }
+  std::vector<float> llr(n_sym * static_cast<std::size_t>(bps));
+  nr::qam_llr(sym.data(), n_sym, q, noise_var, llr.data());
+  std::size_t errs = 0;
+  for (std::size_t i = 0; i < llr.size(); ++i) errs += (nr::llr_hard(llr[i]) != tx[i]);
+  const double ber = double(errs) / double(llr.size());
+  const double theory = math::qam_ber_awgn_theory(bps, 10.0);
+  CHECK(ber < theory * 3.0 + 5e-4);
+  CHECK(ber > 0.0);
+}
+
+// Regression: SNR calibration of the full OFDM link (time <-> RE noise variance conversion).
+// This case exists to prevent "BER stuck at 0.5" style bugs from recurring.
+TEST(ofdm_awgn_snr_scaling_matches_theory) {
+  sim::OfdmAwgnConfig cfg;
+  cfg.name = "ut_scaling";
+  cfg.ofdm.n_fft = 256;
+  cfg.ofdm.mu = 0;
+  cfg.ofdm.n_rb = 10;
+  cfg.ofdm.n_sym = 14;
+  cfg.qam = nr::Qam::kQPSK;
+  cfg.snr_start_db = 4.f;
+  cfg.snr_stop_db = 4.f;
+  cfg.snr_step_db = 1.f;
+  cfg.target_errors = 2000;
+  cfg.max_bits = 60'000'000;
+  cfg.seed = 777;
+
+  const sim::SweepResult res = sim::run_ofdm_awgn_sweep(cfg, false);
+  CHECK(res.points.size() == 1);
+  const double ber_sim = res.points[0].ber_sim;
+  const double ber_th = res.points[0].ber_theory;
+  // allow +/- factor 2.5 statistical/implementation deviation (uncoded QPSK, max-log LLR)
+  CHECK(ber_sim < ber_th * 2.5);
+  CHECK(ber_sim > ber_th * 0.4);
+}
+
+// ---------------------------------------------------------------- M1: DM-RS, channel, estimation
+
+TEST(dmrs_sequence_is_unit_power_qpsk) {
+  cvec p;
+  nr::pdsch_dmrs_type1(nr::DmrsConfig{0, 0, 2}, 0, 624, p);
+  CHECK(p.size() == 312);
+  double max_dev = 0;
+  for (const auto& v : p) max_dev = std::max(max_dev, std::fabs(double(std::abs(v)) - 1.0));
+  CHECK(max_dev < 1e-5);
+  // sequence must be non-trivial (not all identical)
+  bool varied = false;
+  for (std::size_t i = 1; i < p.size(); ++i)
+    if (std::abs(p[i] - p[0]) > 1e-6) varied = true;
+  CHECK(varied);
+}
+
+TEST(dmrs_depends_on_scrambling_identity) {
+  cvec a, b;
+  nr::pdsch_dmrs_type1(nr::DmrsConfig{0, 0, 2}, 0, 100, a);
+  nr::pdsch_dmrs_type1(nr::DmrsConfig{1, 0, 2}, 0, 100, b);
+  int diff = 0;
+  for (std::size_t i = 0; i < a.size(); ++i) diff += (a[i] != b[i]);
+  CHECK(diff > 0);
+}
+
+TEST(delay_line_awgn_is_passthrough) {
+  // single tap, zero delay -> output is the input times a constant tap gain.
+  ch::DelayLineProfile p = ch::profile_awgn(0.0);
+  rnd::Rng rng(1);
+  ch::DelayLineChannel chan(p, 1000.0, rng);
+  const std::size_t n = 256;
+  cvec x(n);
+  rng.seed(2);
+  for (auto& v : x) v = rng.cgauss();
+  cvec y = x;
+  chan.process(y);
+
+  // y[i] == g * x[i] for a single constant g (shape preserved); |g| is a single
+  // realization of the 16-sinusoid sum at zero Doppler, so only sanity-check it.
+  const cf g = (std::abs(x[0]) > 1e-6) ? y[0] / x[0] : cf(0.f, 0.f);
+  double err = 0;
+  for (std::size_t i = 0; i < n; ++i) err = std::max(err, double(std::abs(y[i] - g * x[i])));
+  CHECK(err < 1e-4);
+  CHECK(std::norm(g) > 1e-3);
+}
+
+TEST(delay_line_preserves_average_power) {
+  // Rayleigh fading: |g(t)|^2 time-average -> 1 only over many Doppler cycles. Use a low
+  // sample rate and high Doppler so a modest number of samples covers >> 1/f_d cycles.
+  ch::DelayLineProfile p = ch::profile_epa(50.0);
+  rnd::Rng rng(3);
+  ch::DelayLineChannel chan(p, 1000.0, rng);  // 1 kHz; taps collapse to near-zero delay (fine here)
+  const std::size_t n = 50000;                // 50 s >> 1/fd = 20 ms
+  cvec x(n);
+  for (auto& v : x) v = rng.cgauss();
+  cvec y = x;
+  chan.process(y);
+  double px = 0, py = 0;
+  for (auto v : x) px += double(std::norm(v));
+  for (auto v : y) py += double(std::norm(v));
+  // taps normalized to unit total power -> average power preserved
+  CHECK_NEAR(py / px, 1.0, 0.08);
+}
+
+TEST(ls_estimate_recovers_flat_channel) {
+  cvec tx(4), rx(4), h;
+  const cf H(1.5f, -0.7f);
+  for (int i = 0; i < 4; ++i) {
+    tx[i] = cf(1.f, 0.f);
+    rx[i] = H * tx[i];
+  }
+  est::ls_estimate(rx, tx, h);
+  for (const auto& v : h) CHECK(std::abs(v - H) < 1e-5);
+}
+
+TEST(interp_frequency_even_constant) {
+  cvec h_even(4, cf(2.f, 1.f)), h_all;
+  est::interp_frequency_even(h_even, h_all);
+  CHECK(h_all.size() == 8);
+  for (const auto& v : h_all) CHECK(std::abs(v - cf(2.f, 1.f)) < 1e-5);
+}
+
+TEST(pdsch_awgn_link_matches_theory) {
+  // channel=awgn -> receiver degrades to MMSE on a flat channel; BER should track the
+  // AWGN curve closely (loose factor to absorb pilot-noise estimation loss).
+  sim::PdschTdlConfig cfg;
+  cfg.name = "ut_pdsch_awgn";
+  cfg.ofdm.n_fft = 256;
+  cfg.ofdm.mu = 0;
+  cfg.ofdm.n_rb = 10;
+  cfg.ofdm.n_sym = 14;
+  cfg.qam = nr::Qam::kQPSK;
+  cfg.channel = "awgn";
+  cfg.snr_start_db = cfg.snr_stop_db = 8.f;
+  cfg.snr_step_db = 1.f;
+  cfg.target_errors = 2000;
+  cfg.max_bits = 60'000'000;
+  cfg.seed = 4242;
+
+  const sim::SweepResult res = sim::run_pdsch_tdl_sweep(cfg, false);
+  CHECK(res.points.size() == 1);
+  const double ber = res.points[0].ber_sim;
+  const double theory = math::qam_ber_awgn_theory(2, 8.0);
+  CHECK(ber > 0.0);
+  CHECK(ber < theory * 5.0);
+}
+
+// ---------------------------------------------------------------- M2: CRC + coding tables
+
+TEST(crc_append_then_check_all_types) {
+  rnd::Rng rng(20240601);
+  const coding::CrcType types[] = {coding::CrcType::CRC24A, coding::CrcType::CRC24B, coding::CrcType::CRC24C,
+                                   coding::CrcType::CRC16,  coding::CrcType::CRC11,  coding::CrcType::CRC6,
+                                   coding::CrcType::CRC8};
+  for (auto t : types) {
+    for (std::size_t n : {0, 1, 7, 8, 40, 1000}) {
+      bvec data;
+      rng.random_bits(data, n);
+      const std::size_t before = data.size();
+      coding::crc_append(data, t);
+      CHECK(data.size() == before + static_cast<std::size_t>(coding::crc_length(t)));
+      CHECK(coding::crc_check(data, t));
+      // flip one bit -> must fail
+      bvec bad = data;
+      bad[bad.size() / 2] ^= 1u;
+      CHECK(!coding::crc_check(bad, t));
+    }
+  }
+}
+
+TEST(crc8_single_one_bit_matches_definition) {
+  // CRC8 of the single bit "1": M(D)=D^8, remainder = D^7+D^4+D^3+D+1 -> 0x9B.
+  std::uint8_t one = 1;
+  CHECK(coding::crc_compute(&one, 1, coding::CrcType::CRC8) == 0x9Bu);
+  // single "0" bit -> remainder 0
+  std::uint8_t zero = 0;
+  CHECK(coding::crc_compute(&zero, 1, coding::CrcType::CRC8) == 0u);
+}
+
+TEST(ldpc_base_graph_tables_integrity) {
+  using namespace coding::nr_tables;
+  // polar sequence is a permutation of 0..1023
+  bool seen[1024] = {false};
+  for (auto v : polar_reliability) {
+    CHECK(v < 1024);
+    CHECK(!seen[v]);
+    seen[v] = true;
+  }
+  // BG1: 8 sets x 46 x 68; shift values are -1 (no edge) or in [0, 383]
+  for (const auto& set : ldpc_bg1)
+    for (const auto& row : set)
+      for (auto v : row) CHECK(v == -1 || (v >= 0 && v < 384));
+  // BG2: 8 sets x 42 x 52
+  for (const auto& set : ldpc_bg2)
+    for (const auto& row : set)
+      for (auto v : row) CHECK(v == -1 || (v >= 0 && v < 384));
+  // lifting sizes ascending
+  for (std::size_t i = 1; i < lifting_sizes.size(); ++i) CHECK(lifting_sizes[i] > lifting_sizes[i - 1]);
+}
+
+TEST(ldpc_encoder_satisfies_parity_check) {
+  // Verify H * codeword^T == 0 by constructing the lifted base graph directly.
+  // Covers all four core parity structures (Htype 1..4).
+  const struct { int bgn; int Zc; } cases[] = {
+      {1, 2},  // BG1 set1 -> Htype 3
+      {1, 13}, // BG1 set7 -> Htype 2
+      {1, 15}, // BG1 set8 -> Htype 3
+      {2, 2},  // BG2 set1 -> Htype 4
+      {2, 7},  // BG2 set4 -> Htype 1
+      {2, 15}, // BG2 set8 -> Htype 1
+  };
+  rnd::Rng rng(777);
+  for (const auto& tc : cases) {
+    const int K_b = (tc.bgn == 1) ? 22 : 10;
+    const coding::LdpcParams prm = coding::ldpc_params(tc.bgn, K_b * tc.Zc);
+    const int set_idx = coding::ldpc_set_index(tc.Zc);
+    const std::int16_t* V = (tc.bgn == 1) ? coding::nr_tables::ldpc_bg1[set_idx][0].data()
+                                          : coding::nr_tables::ldpc_bg2[set_idx][0].data();
+    const int Vcols = prm.N_b;
+
+    bvec info(static_cast<std::size_t>(prm.K));
+    rng.random_bits(info, static_cast<std::size_t>(prm.K));
+    bvec cw;
+    coding::ldpc_encode(info.data(), prm.K, tc.bgn, cw);
+    CHECK(cw.size() == static_cast<std::size_t>(prm.N));
+
+    bool ok = true;
+    for (int i = 0; i < prm.M_b && ok; ++i) {
+      for (int r = 0; r < tc.Zc && ok; ++r) {
+        std::uint8_t parity = 0;
+        for (int j = 0; j < prm.N_b; ++j) {
+          std::int16_t p = V[i * Vcols + j];
+          if (p == -1) continue;
+          p = static_cast<std::int16_t>(p % tc.Zc);
+          parity ^= cw[static_cast<std::size_t>(j) * tc.Zc + static_cast<std::size_t>((r + p) % tc.Zc)];
+        }
+        if (parity) ok = false;
+      }
+    }
+    CHECK(ok);
+  }
+}
+
+TEST(ldpc_encoder_matches_matlab_reference) {
+  const char* files[] = {"bg1_zc10.txt", "bg1_zc13.txt", "bg1_zc15.txt", "bg1_zc22.txt",
+                         "bg2_zc10.txt", "bg2_zc7.txt",  "bg2_zc15.txt", "bg2_zc22.txt"};
+  for (const char* fname : files) {
+    const std::string path = std::string("tools/data/ldpc_ref/") + fname;
+    std::ifstream f(path);
+    CHECK(f.good());
+    int bgn = 0, Zc = 0, K = 0, N = 0;
+    std::string line, info_str, cw_str;
+    std::getline(f, line);
+    std::sscanf(line.c_str(), "%d %d %d %d", &bgn, &Zc, &K, &N);
+    std::getline(f, info_str);
+    std::getline(f, cw_str);
+    CHECK(static_cast<int>(info_str.size()) == K);
+    CHECK(static_cast<int>(cw_str.size()) == N);
+
+    bvec info(static_cast<std::size_t>(K)), ref(static_cast<std::size_t>(N));
+    for (int i = 0; i < K; ++i) info[static_cast<std::size_t>(i)] = static_cast<std::uint8_t>(info_str[static_cast<std::size_t>(i)] - '0');
+    for (int i = 0; i < N; ++i) ref[static_cast<std::size_t>(i)] = static_cast<std::uint8_t>(cw_str[static_cast<std::size_t>(i)] - '0');
+
+    bvec cw;
+    coding::ldpc_encode(info.data(), K, bgn, cw);
+    CHECK(cw.size() == static_cast<std::size_t>(N));
+    std::size_t mism = 0;
+    for (std::size_t i = 0; i < cw.size(); ++i) mism += (cw[i] != ref[i]);
+    if (mism != 0) std::printf("    [%s] %zu/%d bits mismatch\n", fname, mism, N);
+    CHECK(mism == 0);
+  }
+}
+
+TEST(ldpc_encode_decode_roundtrip) {
+  // Full round-trip: encode -> BPSK -> AWGN -> LLR -> layered min-sum decode.
+  const struct { int bgn; int Zc; } cases[] = {{1, 13}, {1, 15}, {2, 7}, {2, 15}, {2, 22}};
+  rnd::Rng rng(20240701);
+  const float noise_var = 0.5f;  // 3 dB Es/N0 per coded bit
+  const float sigma = std::sqrt(noise_var * 0.5f);
+  for (const auto& tc : cases) {
+    const int K_b = (tc.bgn == 1) ? 22 : 10;
+    const int K = K_b * tc.Zc;
+    const coding::LdpcParams prm = coding::ldpc_params(tc.bgn, K);
+    const int N = prm.N;
+    for (int trial = 0; trial < 4; ++trial) {
+      bvec info(static_cast<std::size_t>(K));
+      rng.random_bits(info, static_cast<std::size_t>(K));
+      bvec cw;
+      coding::ldpc_encode(info.data(), K, tc.bgn, cw);
+
+      fvec llr(static_cast<std::size_t>(N));
+      for (int i = 0; i < N; ++i) {
+        const float x = (cw[static_cast<std::size_t>(i)] == 0) ? 1.0f : -1.0f;
+        const float y = x + sigma * rng.gauss();
+        // first 2*Zc systematic bits are punctured -> LLR 0
+        llr[static_cast<std::size_t>(i)] = (i < 2 * tc.Zc) ? 0.0f : (4.0f * y / noise_var);
+      }
+      bvec dec;
+      coding::ldpc_decode_bits(llr.data(), K, tc.bgn, 20, 0.75f, dec);
+      int errs = 0;
+      for (int i = 0; i < K; ++i) errs += (dec[static_cast<std::size_t>(i)] != info[static_cast<std::size_t>(i)]);
+      CHECK(errs == 0);
+    }
+  }
+}
+
+TEST(segmentation_info_matches_reference) {
+  // Values from nr5g.internal.getCBSInfo: {B, bgn, C, K, Zc, F, L}
+  const struct { int B, bgn, C, K, Zc, F, L; } ref[] = {
+      {40, 1, 1, 44, 2, 4, 0},      {193, 2, 1, 260, 26, 67, 0},
+      {640, 2, 1, 720, 72, 80, 0},  {641, 2, 1, 720, 72, 79, 0},
+      {8449, 1, 2, 4576, 208, 327, 24}, {4000, 2, 2, 2080, 208, 56, 24},
+      {20000, 2, 6, 3520, 352, 162, 24},
+  };
+  for (const auto& r : ref) {
+    const coding::LdpcSegInfo s = coding::ldpc_segmentation_info(r.B, r.bgn);
+    CHECK(s.C == r.C);
+    CHECK(s.K == r.K);
+    CHECK(s.Zc == r.Zc);
+    CHECK(s.F == r.F);
+    CHECK(s.L == r.L);
+  }
+}
+
+TEST(segmentation_roundtrip) {
+  rnd::Rng rng(909);
+  const int Bs[] = {40, 100, 193, 641, 1000, 3825, 8449, 9000, 20000};
+  for (int bgn : {1, 2}) {
+    for (int B : Bs) {
+      if (bgn == 1 && B < 1) continue;
+      bvec tb(static_cast<std::size_t>(B));
+      rng.random_bits(tb, static_cast<std::size_t>(B));
+      std::vector<bvec> cbs;
+      coding::ldpc_segment(tb.data(), B, bgn, cbs);
+      const coding::LdpcSegInfo s = coding::ldpc_segmentation_info(B, bgn);
+      CHECK(static_cast<int>(cbs.size()) == s.C);
+      for (const auto& cb : cbs) CHECK(static_cast<int>(cb.size()) == s.K);
+      bvec rec;
+      coding::ldpc_desegment(cbs, B, bgn, rec);
+      CHECK(rec == tb);
+    }
+  }
+}
+
+TEST(segmentation_encode_decode_full_chain) {
+  // TB -> segment -> LDPC encode -> perfect-LLR decode -> desegment -> TB.
+  rnd::Rng rng(404);
+  const int Bs[] = {40, 193, 1000};
+  for (int bgn : {1, 2}) {
+    for (int B : Bs) {
+      bvec tb(static_cast<std::size_t>(B));
+      rng.random_bits(tb, static_cast<std::size_t>(B));
+      std::vector<bvec> cbs;
+      coding::ldpc_segment(tb.data(), B, bgn, cbs);
+      std::vector<bvec> recovered;
+      for (const auto& cb : cbs) {
+        bvec cw;
+        coding::ldpc_encode(cb.data(), static_cast<int>(cb.size()), bgn, cw);
+        fvec llr(cw.size());
+        const int Zc = coding::ldpc_params(bgn, static_cast<int>(cb.size())).Zc;
+        for (std::size_t i = 0; i < cw.size(); ++i)
+          llr[i] = (i < static_cast<std::size_t>(2 * Zc)) ? 0.0f : (cw[i] ? -1000.0f : 1000.0f);
+        bvec dec;
+        coding::ldpc_decode_bits(llr.data(), static_cast<int>(cb.size()), bgn, 20, 0.75f, dec);
+        recovered.push_back(dec);
+      }
+      bvec rec;
+      coding::ldpc_desegment(recovered, B, bgn, rec);
+      CHECK(rec == tb);
+    }
+  }
+}
+
+TEST(polar_encoder_matches_matlab_reference) {
+  const char* files[] = {"polar_k36_e108.txt", "polar_k56_e864.txt", "polar_k40_e100.txt", "polar_k132_e256.txt",
+                         "polar_k100_e300.txt", "polar_k24_e72.txt", "polar_k164_e512.txt"};
+  for (const char* fname : files) {
+    const std::string path = std::string("tools/data/polar_ref/") + fname;
+    std::ifstream f(path);
+    CHECK(f.good());
+    int K = 0, E = 0, N = 0;
+    std::string line, msg_str, cw_str;
+    std::getline(f, line);
+    std::sscanf(line.c_str(), "%d %d %d", &K, &E, &N);
+    std::getline(f, msg_str);
+    std::getline(f, cw_str);
+    CHECK(static_cast<int>(msg_str.size()) == K);
+    CHECK(static_cast<int>(cw_str.size()) == E);
+
+    bvec msg(static_cast<std::size_t>(K)), ref(static_cast<std::size_t>(E));
+    for (int i = 0; i < K; ++i) msg[static_cast<std::size_t>(i)] = static_cast<std::uint8_t>(msg_str[static_cast<std::size_t>(i)] - '0');
+    for (int i = 0; i < E; ++i) ref[static_cast<std::size_t>(i)] = static_cast<std::uint8_t>(cw_str[static_cast<std::size_t>(i)] - '0');
+
+    bvec cw;
+    coding::polar_encode(msg.data(), K, E, 9, true, cw);
+    CHECK(static_cast<int>(cw.size()) == E);
+    std::size_t mism = 0;
+    for (std::size_t i = 0; i < cw.size(); ++i) mism += (cw[i] != ref[i]);
+    if (mism != 0) std::printf("    [%s] %zu/%d bits mismatch\n", fname, mism, E);
+    CHECK(mism == 0);
+  }
+}
+
+TEST(polar_encode_decode_roundtrip) {
+  const struct { int K; int E; float noise_var; } cases[] = {
+      {36, 108, 0.1f}, {56, 864, 0.2f}, {100, 300, 0.05f}, {132, 256, 0.05f}};
+  rnd::Rng rng(60606);
+  for (const auto& tc : cases) {
+    const float sigma = std::sqrt(tc.noise_var * 0.5f);
+    for (int trial = 0; trial < 3; ++trial) {
+      bvec msg(static_cast<std::size_t>(tc.K));
+      rng.random_bits(msg, static_cast<std::size_t>(tc.K));
+      bvec cw;
+      coding::polar_encode(msg.data(), tc.K, tc.E, 9, true, cw);
+
+      std::vector<float> llr(static_cast<std::size_t>(tc.E));
+      for (int i = 0; i < tc.E; ++i) {
+        const float x = (cw[static_cast<std::size_t>(i)] == 0) ? 1.0f : -1.0f;
+        const float y = x + sigma * rng.gauss();
+        llr[static_cast<std::size_t>(i)] = 4.0f * y / tc.noise_var;
+      }
+      bvec dec;
+      coding::polar_decode_sc(llr.data(), tc.K, tc.E, 9, true, dec);
+      int errs = 0;
+      for (int i = 0; i < tc.K; ++i) errs += (dec[static_cast<std::size_t>(i)] != msg[static_cast<std::size_t>(i)]);
+      CHECK(errs == 0);
+    }
+  }
+}
+
+TEST(polar_frozen_matches_matlab) {
+  const struct { int K; int E; } cases[] = {{100, 300}, {164, 512}, {24, 72}, {56, 864}};
+  for (const auto& tc : cases) {
+    char name[64];
+    std::snprintf(name, sizeof(name), "tools/data/polar_ref/frozen_k%d_e%d.txt", tc.K, tc.E);
+    std::ifstream f(name);
+    CHECK(f.good());
+    std::string s;
+    std::getline(f, s);
+    coding::PolarInfo info;
+    coding::polar_construct(tc.K, tc.E, 9, info);
+    CHECK(static_cast<int>(s.size()) == info.N);
+    std::size_t mism = 0;
+    int first = -1;
+    for (std::size_t i = 0; i < s.size(); ++i) {
+      const std::uint8_t want = static_cast<std::uint8_t>(s[i] - '0');
+      if (info.frozen[i] != want) {
+        if (first < 0) first = static_cast<int>(i);
+        ++mism;
+      }
+    }
+    if (mism) std::printf("    [k%d_e%d] %zu frozen mismatch, first at %d\n", tc.K, tc.E, mism, first);
+    CHECK(mism == 0);
+  }
+}
+
+TEST(turbo_encoder_matches_matlab_reference) {
+  const char* files[] = {"turbo_k40.txt", "turbo_k96.txt", "turbo_k200.txt", "turbo_k512.txt", "turbo_k6144.txt"};
+  for (const char* fname : files) {
+    const std::string path = std::string("tools/data/turbo_ref/") + fname;
+    std::ifstream f(path);
+    CHECK(f.good());
+    int K = 0;
+    std::string line, msg_str, cw_str;
+    std::getline(f, line);
+    std::sscanf(line.c_str(), "%d", &K);
+    std::getline(f, msg_str);
+    std::getline(f, cw_str);
+    const int D = K + 4;
+    CHECK(static_cast<int>(msg_str.size()) == K);
+    CHECK(static_cast<int>(cw_str.size()) == 3 * D);
+
+    bvec msg(static_cast<std::size_t>(K)), ref(static_cast<std::size_t>(3 * D));
+    for (int i = 0; i < K; ++i) msg[static_cast<std::size_t>(i)] = static_cast<std::uint8_t>(msg_str[static_cast<std::size_t>(i)] - '0');
+    for (int i = 0; i < 3 * D; ++i) ref[static_cast<std::size_t>(i)] = static_cast<std::uint8_t>(cw_str[static_cast<std::size_t>(i)] - '0');
+
+    bvec cw;
+    coding::turbo_encode(msg.data(), K, cw);
+    std::size_t mism = 0;
+    for (std::size_t i = 0; i < cw.size(); ++i) mism += (cw[i] != ref[i]);
+    if (mism) std::printf("    [%s] %zu/%d bits mismatch\n", fname, mism, 3 * D);
+    CHECK(mism == 0);
+  }
+}
+
+TEST(turbo_encode_decode_roundtrip) {
+  const int Ks[] = {40, 96, 200};
+  rnd::Rng rng(8008);
+  const float noise_var = 0.5f;  // ~3 dB Es/N0 per coded bit (rate 1/3 -> ~7.8 dB Eb/N0)
+  const float sigma = std::sqrt(noise_var * 0.5f);
+  for (int K : Ks) {
+    for (int trial = 0; trial < 3; ++trial) {
+      bvec msg(static_cast<std::size_t>(K));
+      rng.random_bits(msg, static_cast<std::size_t>(K));
+      bvec cw;
+      coding::turbo_encode(msg.data(), K, cw);
+      const int D = K + 4;
+      fvec ls(static_cast<std::size_t>(D)), lp1(static_cast<std::size_t>(D)), lp2(static_cast<std::size_t>(D));
+      auto bpsk = [](std::uint8_t b) { return (b == 0) ? 1.0f : -1.0f; };
+      for (int i = 0; i < D; ++i) {
+        ls[i] = 4.0f * (bpsk(cw[static_cast<std::size_t>(i)]) + sigma * rng.gauss()) / noise_var;
+        lp1[i] = 4.0f * (bpsk(cw[static_cast<std::size_t>(D + i)]) + sigma * rng.gauss()) / noise_var;
+        lp2[i] = 4.0f * (bpsk(cw[static_cast<std::size_t>(2 * D + i)]) + sigma * rng.gauss()) / noise_var;
+      }
+      bvec dec;
+      coding::turbo_decode_bits(ls.data(), lp1.data(), lp2.data(), K, 8, dec);
+      int errs = 0;
+      for (int i = 0; i < K; ++i) errs += (dec[static_cast<std::size_t>(i)] != msg[static_cast<std::size_t>(i)]);
+      CHECK(errs == 0);
+    }
+  }
+}
+
+TEST(conv_encoder_matches_matlab_reference) {
+  const char* files[] = {"conv_k40.txt", "conv_k100.txt", "conv_k200.txt"};
+  for (const char* fname : files) {
+    const std::string path = std::string("tools/data/conv_ref/") + fname;
+    std::ifstream f(path);
+    CHECK(f.good());
+    int K = 0;
+    std::string line, msg_str, cw_str;
+    std::getline(f, line);
+    std::sscanf(line.c_str(), "%d", &K);
+    std::getline(f, msg_str);
+    std::getline(f, cw_str);
+    CHECK(static_cast<int>(msg_str.size()) == K);
+    CHECK(static_cast<int>(cw_str.size()) == 3 * K);
+
+    bvec msg(static_cast<std::size_t>(K)), ref(static_cast<std::size_t>(3 * K));
+    for (int i = 0; i < K; ++i) msg[static_cast<std::size_t>(i)] = static_cast<std::uint8_t>(msg_str[static_cast<std::size_t>(i)] - '0');
+    for (int i = 0; i < 3 * K; ++i) ref[static_cast<std::size_t>(i)] = static_cast<std::uint8_t>(cw_str[static_cast<std::size_t>(i)] - '0');
+
+    bvec cw;
+    coding::conv_encode(msg.data(), K, cw);
+    std::size_t mism = 0;
+    for (std::size_t i = 0; i < cw.size(); ++i) mism += (cw[i] != ref[i]);
+    if (mism) std::printf("    [%s] %zu/%d bits mismatch\n", fname, mism, 3 * K);
+    CHECK(mism == 0);
+  }
+}
+
+TEST(conv_encode_decode_roundtrip) {
+  const int Ks[] = {40, 100, 200};
+  rnd::Rng rng(9009);
+  const float noise_var = 0.5f;
+  const float sigma = std::sqrt(noise_var * 0.5f);
+  auto bpsk = [](std::uint8_t b) { return (b == 0) ? 1.0f : -1.0f; };
+  for (int K : Ks) {
+    for (int trial = 0; trial < 3; ++trial) {
+      bvec msg(static_cast<std::size_t>(K));
+      rng.random_bits(msg, static_cast<std::size_t>(K));
+      bvec cw;
+      coding::conv_encode(msg.data(), K, cw);
+      std::vector<float> llr(static_cast<std::size_t>(3 * K));
+      for (int i = 0; i < 3 * K; ++i)
+        llr[static_cast<std::size_t>(i)] = 4.0f * (bpsk(cw[static_cast<std::size_t>(i)]) + sigma * rng.gauss()) / noise_var;
+      bvec dec;
+      coding::conv_decode(llr.data(), K, dec);
+      int errs = 0;
+      for (int i = 0; i < K; ++i) errs += (dec[static_cast<std::size_t>(i)] != msg[static_cast<std::size_t>(i)]);
+      CHECK(errs == 0);
+    }
+  }
+}
+
+TEST(ldpc_rate_match_roundtrip) {
+  rnd::Rng rng(12345);
+  const struct { int bgn; int K; int F; int E; int rv; int Qm; } cases[] = {
+      {2, 100, 0, 200, 0, 2},   // BG2 Zc=10, no filler
+      {2, 100, 20, 150, 0, 2},  // BG2 with filler
+      {1, 286, 0, 400, 0, 2},   // BG1 Zc=13
+      {2, 100, 0, 500, 1, 2},   // rv=1 (full transmission: includes core parity + systematic)
+      {2, 100, 0, 220, 0, 4},   // 16QAM interleaving
+  };
+  for (const auto& tc : cases) {
+    bvec info(static_cast<std::size_t>(tc.K));
+    rng.random_bits(info, static_cast<std::size_t>(tc.K));
+    for (int i = tc.K - tc.F; i < tc.K; ++i) info[static_cast<std::size_t>(i)] = 0;  // filler = 0
+
+    bvec cw;
+    coding::ldpc_encode(info.data(), tc.K, tc.bgn, cw);
+    bvec rm;
+    coding::ldpc_rate_match(cw.data(), tc.K, tc.F, tc.bgn, tc.E, tc.rv, tc.Qm, rm);
+    CHECK(static_cast<int>(rm.size()) == tc.E);
+
+    std::vector<float> llr(static_cast<std::size_t>(tc.E));
+    for (int i = 0; i < tc.E; ++i) llr[static_cast<std::size_t>(i)] = rm[static_cast<std::size_t>(i)] ? -1000.0f : 1000.0f;
+
+    fvec full;
+    coding::ldpc_rate_recover(llr.data(), tc.K, tc.F, tc.bgn, tc.E, tc.rv, tc.Qm, full);
+    bvec dec;
+    coding::ldpc_decode_bits(full.data(), tc.K, tc.bgn, 100, 0.75f, dec);
+    int errs = 0;
+    for (int i = 0; i < tc.K; ++i) errs += (dec[static_cast<std::size_t>(i)] != info[static_cast<std::size_t>(i)]);
+    if (errs) std::printf("    [bgn%d K%d F%d E%d rv%d Qm%d] errs=%d\n", tc.bgn, tc.K, tc.F, tc.E, tc.rv, tc.Qm, errs);
+    CHECK(errs == 0);
+  }
+}
+
+int main() {
+  std::printf("PHYSim unit tests\n-----------------\n");
+  int failed_cases = 0;
+  for (const auto& t : registry()) {
+    const int before = g_failures;
+    t.fn();
+    const bool ok = (g_failures == before);
+    std::printf("[%s] %s\n", ok ? " ok " : "FAIL", t.name);
+    if (!ok) ++failed_cases;
+  }
+  std::printf("-----------------\n%d cases, %d failed, %d assertions failed\n", static_cast<int>(registry().size()),
+              failed_cases, g_failures);
+  return failed_cases == 0 ? 0 : 1;
+}

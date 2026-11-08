@@ -1,0 +1,42 @@
+# Changelog
+
+所有对用户可见的变更都记录在此。版本号遵循 `主.次.修订`：里程碑完成升"次"位，同一里程碑内的修复升"修订"位。每个版本对应一个 git tag，便于回退。
+
+## [0.2.0] — 2024（M2 信道编码族 + M3 PDSCH 链路）
+
+### 新增
+- **信道编码族（M2，全部完成）**
+  - CRC 族：CRC24A/24B/24C、CRC16、CRC11、CRC6、CRC8（38.212/36.212）
+  - NR LDPC 编码器（BG1/BG2，8 组移位集，逐比特对齐 MATLAB）+ 译码器（layered min-sum BP）
+  - NR LDPC 速率匹配 / 速率恢复（循环缓冲 + RV k0 + 交织，38.212 5.4.2）
+  - 码块分段 / 反分段（38.212 5.2.2，含 BG2 的 Kb 随 B 变化规则）
+  - NR Polar 编/译码（CA-Polar + PC-Polar，SC 译码，逐比特对齐 MATLAB）
+  - LTE Turbo 编/译码（QPP 交织 + max-log-MAP BCJR，逐比特对齐 MATLAB）
+  - LTE 卷积码 + Viterbi（尾咬合 K=7，G0=133/G1=171/G2=165）
+- **M3 NR PDSCH 编码链路**（`--sim pdsch_coded`）
+  - TB → CRC24A → 分段 → LDPC → 速率匹配 → 加扰 → QAM → DMRS → OFDM → 信道 → 估计 → 软解调 → 逆过程 → BLER
+  - HARQ 增量冗余软合并（多 RV + LLR 累积 + 早期终止）
+- **数据表生成工具**（`tools/`）：从本机 5G Toolbox 磁盘文件提取 NR LDPC 基矩阵 / Polar 可靠度序列，从 lteTurboEncode 反解 LTE QPP 表
+
+### 验证
+- 单元测试：40 cases, 0 failed（含逐比特 MATLAB 对照与回环）
+- PDSCH 编码链路：AWGN 悬崖 ~7.5dB Es/N0（rate-1/2 LDPC），EPA 衰落曲线光滑
+- HARQ：7.5dB 处 BLER 0.58（无 HARQ）→ 0（1 次重传，avg_tx=1.65）
+
+## [0.1.0] — 2024（M1 参考信号 + 信道估计 + TDL）
+
+### 新增
+- DMRS（PDSCH 配置类型 1 / comb-2）、TDL 信道引擎（EPA/EVA/ETU/TDL-A + 任意抽头表）
+- LS → 频域平滑 → 线性插值 → 1-tap MMSE 均衡
+- 新链路 `pdsch_tdl`（`--sim pdsch_tdl`）
+
+### 修复
+- 时域↔RE 噪声换算（加噪需除以 N_fft）
+- Jakes 角度公式重复频率导致功率损失 ~14%（改用随机角度）
+
+## [0.0.1] — 2024（M0 工程骨架）
+
+### 新增
+- 零依赖构建脚本 `build.ps1`、自研 FFT、QPSK/16/64/256QAM、Gold 序列、CP-OFDM
+- 端到端 AWGN 链路 `ofdm_awgn`、CSV/JSON/HTML 报告（内置 SVG）
+- 16 个单元测试

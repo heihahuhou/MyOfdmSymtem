@@ -1,0 +1,226 @@
+// phy/sim/link_pdsch_coded.cpp
+#include "phy/sim/link_pdsch_coded.h"
+
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <cstdio>
+#include <optional>
+#include <stdexcept>
+
+#include "phy/channel/awgn.h"
+#include "phy/channel/delay_line.h"
+#include "phy/coding/crc.h"
+#include "phy/coding/ldpc.h"
+#include "phy/coding/segment.h"
+#include "phy/common/mathx.h"
+#include "phy/est/channel_estimation.h"
+#include "phy/nr/dmrs.h"
+#include "phy/nr/modulation.h"
+#include "phy/nr/sequence.h"
+
+namespace phy::sim {
+
+namespace {
+
+int select_bgn(int A, double R) {
+  if (A <= 292 || (A <= 3824 && R <= 0.67) || R <= 0.25) return 2;
+  return 1;
+}
+
+int per_cb_E(int c, int C, int G, int Qm) {
+  const int Gsym = G / Qm;
+  const int base = Gsym / C;
+  const int rem = Gsym % C;
+  return (c < C - rem) ? Qm * base : Qm * (base + 1);
+}
+
+}  // namespace
+
+SweepResult run_pdsch_coded_sweep(const PdschCodedConfig& cfg, bool verbose) {
+  const int n_sc = cfg.ofdm.n_rb * 12;
+  const int n_sym = cfg.ofdm.n_sym;
+  const int l0 = cfg.dmrs_l0;
+  const int Qm = nr::qam_bits(cfg.qam);
+  if (l0 < 0 || l0 >= n_sym) throw std::runtime_error("dmrs_l0 out of range");
+  if (cfg.ofdm.occupied_sc() > cfg.ofdm.n_fft) throw std::runtime_error("occupied subcarriers exceed FFT size");
+
+  const int data_re = n_sc * (n_sym - 1);
+  const int G = data_re * Qm;
+  const int A = std::max(1, static_cast<int>(std::floor(G * cfg.code_rate)) - 24);
+  const int B = A + 24;
+  const int bgn = select_bgn(A, cfg.code_rate);
+  const coding::LdpcSegInfo seg = coding::ldpc_segmentation_info(B, bgn);
+
+  SweepResult res;
+  res.sim_type = cfg.max_retx > 0 ? "pdsch_coded_harq" : "pdsch_coded";
+  res.name = cfg.name;
+  res.qam = nr::qam_to_string(cfg.qam);
+  res.mu = cfg.ofdm.mu;
+  res.n_fft = cfg.ofdm.n_fft;
+  res.n_rb = cfg.ofdm.n_rb;
+  res.n_sym = n_sym;
+
+  rnd::Rng rng(cfg.seed);
+  const std::size_t half = static_cast<std::size_t>(n_sc) / 2;
+
+  std::vector<int> E_c(static_cast<std::size_t>(seg.C));
+  for (int c = 0; c < seg.C; ++c) E_c[static_cast<std::size_t>(c)] = per_cb_E(c, seg.C, G, Qm);
+
+  nr::OfdmGrid tx_grid, rx_grid;
+  cvec time_sig, tx_pilots, rx_pilots, h_pilots, h_smooth, h_all;
+  bvec tb, tb_crc, scr;
+  std::vector<bvec> cbs, cws, dec_cbs;
+
+  const auto t0 = std::chrono::steady_clock::now();
+
+  const int n_points = static_cast<int>(std::round((cfg.snr_stop_db - cfg.snr_start_db) / cfg.snr_step_db)) + 1;
+  for (int ip = 0; ip < n_points; ++ip) {
+    const float snr_db = cfg.snr_start_db + cfg.snr_step_db * static_cast<float>(ip);
+    const float noise_var = ch::noise_var_from_snr_db(snr_db);
+    const float time_noise = ch::time_noise_from_re_noise(noise_var, cfg.ofdm.n_fft);
+
+    rng.seed(cfg.seed + static_cast<std::uint64_t>(ip) * 7919u);
+    const bool fading = (cfg.channel != "awgn");
+    std::optional<ch::DelayLineChannel> chan;
+    if (fading && cfg.fade_mode != "per_slot")
+      chan.emplace(ch::profile_from_name(cfg.channel, cfg.doppler_hz, cfg.delay_spread_ns), cfg.ofdm.sample_rate_hz(), rng);
+
+    std::uint64_t slots = 0, block_errors = 0, total_tx = 0;
+    while (slots < static_cast<std::uint64_t>(cfg.min_slots)) {
+      // ---- encode TB once ----
+      rng.random_bits(tb, static_cast<std::size_t>(A));
+      tb_crc = tb;
+      coding::crc_append(tb_crc, coding::CrcType::CRC24A);
+      coding::ldpc_segment(tb_crc.data(), B, bgn, cbs);
+      cws.resize(static_cast<std::size_t>(seg.C));
+      for (int c = 0; c < seg.C; ++c)
+        coding::ldpc_encode(cbs[static_cast<std::size_t>(c)].data(), seg.K, bgn, cws[static_cast<std::size_t>(c)]);
+
+      // LLR accumulation buffers (full codeword per CB), for HARQ soft combining
+      const int Nfull = coding::ldpc_params(bgn, seg.K).N;
+      std::vector<fvec> accum(static_cast<std::size_t>(seg.C), fvec(static_cast<std::size_t>(Nfull), 0.0f));
+
+      bool success = false;
+      int tx_used = 0;
+      for (int t = 0; t <= cfg.max_retx && !success; ++t) {
+        const int rv = t % 4;
+        ++tx_used;
+
+        // ---- TX: rate match (rv), scramble, modulate, grid ----
+        bvec coded;
+        coded.reserve(static_cast<std::size_t>(G));
+        for (int c = 0; c < seg.C; ++c) {
+          bvec rm;
+          coding::ldpc_rate_match(cws[static_cast<std::size_t>(c)].data(), seg.K, seg.F, bgn,
+                                  E_c[static_cast<std::size_t>(c)], rv, Qm, rm);
+          coded.insert(coded.end(), rm.begin(), rm.end());
+        }
+        scr = coded;
+        nr::nr_scramble(scr, nr::c_init_rnti(cfg.rnti, 0, static_cast<std::uint32_t>(slots & 0x3FFFu)));
+
+        tx_grid.resize(n_sym, n_sc);
+        for (auto& v : tx_grid.data) v = cf(0.f, 0.f);
+        nr::pdsch_dmrs_type1(nr::DmrsConfig{0, 0, l0}, static_cast<int>(slots), n_sc, tx_pilots);
+        for (std::size_t m = 0; m < half; ++m) tx_grid.at(l0, static_cast<int>(2 * m)) = tx_pilots[m];
+        {
+          std::size_t s = 0;
+          for (int l = 0; l < n_sym; ++l) {
+            if (l == l0) continue;
+            for (int k = 0; k < n_sc; ++k) {
+              bvec chunk(static_cast<std::size_t>(Qm));
+              for (int b = 0; b < Qm; ++b)
+                chunk[static_cast<std::size_t>(b)] = scr[s * static_cast<std::size_t>(Qm) + static_cast<std::size_t>(b)];
+              cf sym;
+              nr::qam_modulate(chunk, 1, cfg.qam, &sym, cfg.bit_order);
+              tx_grid.at(l, k) = sym;
+              ++s;
+            }
+          }
+        }
+
+        // ---- channel ----
+        if (fading && cfg.fade_mode == "per_slot")
+          chan.emplace(ch::profile_from_name(cfg.channel, cfg.doppler_hz, cfg.delay_spread_ns), cfg.ofdm.sample_rate_hz(), rng);
+        nr::ofdm_modulate(cfg.ofdm, tx_grid, time_sig);
+        if (fading) chan->process(time_sig);
+        ch::add_awgn(time_sig, time_noise, rng);
+        nr::ofdm_demodulate(cfg.ofdm, time_sig, rx_grid);
+
+        // ---- RX: channel estimation ----
+        rx_pilots.resize(half);
+        for (std::size_t m = 0; m < half; ++m) rx_pilots[m] = rx_grid.at(l0, static_cast<int>(2 * m));
+        est::ls_estimate(rx_pilots, tx_pilots, h_pilots);
+        est::moving_average_frequency(h_pilots, cfg.est_smooth, h_smooth);
+        est::interp_frequency_even(h_smooth, h_all);
+
+        // ---- RX: soft demod ----
+        std::vector<float> llr(static_cast<std::size_t>(G));
+        std::size_t bitpos = 0;
+        for (int l = 0; l < n_sym; ++l) {
+          if (l == l0) continue;
+          for (int k = 0; k < n_sc; ++k) {
+            const float h2 = std::norm(h_all[static_cast<std::size_t>(k)]);
+            const float denom = h2 + noise_var;
+            const cf eq = std::conj(h_all[static_cast<std::size_t>(k)]) * rx_grid.at(l, k) / denom;
+            const float nv = noise_var / std::max(h2, 1e-12f);
+            nr::qam_llr(&eq, 1, cfg.qam, nv, &llr[bitpos], cfg.bit_order);
+            bitpos += static_cast<std::size_t>(Qm);
+          }
+        }
+        // de-scramble
+        {
+          nr::GoldSequence g(nr::c_init_rnti(cfg.rnti, 0, static_cast<std::uint32_t>(slots & 0x3FFFu)));
+          for (std::size_t i = 0; i < llr.size(); ++i)
+            if (g.next()) llr[i] = -llr[i];
+        }
+
+        // ---- RX: rate recover (rv) + accumulate ----
+        std::size_t offset = 0;
+        for (int c = 0; c < seg.C; ++c) {
+          const int Ec = E_c[static_cast<std::size_t>(c)];
+          fvec full;
+          coding::ldpc_rate_recover(&llr[offset], seg.K, seg.F, bgn, Ec, rv, Qm, full);
+          offset += static_cast<std::size_t>(Ec);
+          for (std::size_t i = 0; i < full.size(); ++i) accum[static_cast<std::size_t>(c)][i] += full[i];
+        }
+
+        // ---- decode + CRC ----
+        dec_cbs.clear();
+        for (int c = 0; c < seg.C; ++c) {
+          bvec dec;
+          coding::ldpc_decode_bits(accum[static_cast<std::size_t>(c)].data(), seg.K, bgn, cfg.ldpc_iter, 0.75f, dec);
+          dec_cbs.push_back(std::move(dec));
+        }
+        bvec rec;
+        coding::ldpc_desegment(dec_cbs, B, bgn, rec);
+        if (coding::crc_check(rec, coding::CrcType::CRC24A)) success = true;
+      }
+
+      if (!success) ++block_errors;
+      total_tx += static_cast<std::uint64_t>(tx_used);
+      ++slots;
+    }
+
+    SweepPoint p;
+    p.snr_db = snr_db;
+    p.errors = block_errors;
+    p.bits = slots;
+    p.ber_sim = slots ? static_cast<double>(block_errors) / static_cast<double>(slots) : 0.0;
+    p.ber_theory = slots ? static_cast<double>(total_tx) / static_cast<double>(slots) : 0.0;  // avg #tx (throughput indicator)
+    res.points.push_back(p);
+    if (verbose) {
+      std::printf("  SNR %6.2f dB : BLER=%.4e  err=%llu/%llu  avg_tx=%.2f  (A=%d C=%d K=%d Zc=%d G=%d)\n", snr_db,
+                  p.ber_sim, static_cast<unsigned long long>(block_errors), static_cast<unsigned long long>(slots),
+                  p.ber_theory, A, seg.C, seg.K, seg.Zc, G);
+      std::fflush(stdout);
+    }
+  }
+
+  const auto t1 = std::chrono::steady_clock::now();
+  res.elapsed_s = std::chrono::duration<double>(t1 - t0).count();
+  res.throughput_mbps = 0.0;
+  return res;
+}
+
+}  // namespace phy::sim

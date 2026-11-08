@@ -1,0 +1,54 @@
+# PHYSim
+
+3GPP LTE (Rel-8/10) + NR (Rel-15/16) 物理层链路级仿真平台（C++）。
+
+- 覆盖所有物理层信道（PDSCH/PUSCH/PDCCH/PUCCH/PBCH/SSB/PRACH + LTE 全信道 + 参考信号）。
+- 传统算法（Turbo/LDPC/Polar、LS/MMSE 信道估计、均衡、MIMO 预编码、HARQ、链路自适应）。
+- AI-PHY 框架（神经信道估计等，ONNX 推理 + PyTorch 离线训练）。
+- CPU 多核 OpenMP + AVX2/AVX512，零外部依赖即可构建。
+
+## 当前状态：M0 + M1 + M2 完成，M3 进行中
+
+- **M0** 工程骨架：CP-OFDM、QAM、Gold 序列、FFT、AWGN 链路、CSV/JSON/HTML 报告。
+- **M1** DM-RS + 信道估计 + TDL 信道（EPA/EVA/ETU/TDL-A）。
+- **M2** 信道编码族：CRC、LDPC（编/译/速率匹配）、Polar、Turbo、卷积码/Viterbi、码块分段。
+- **M3**（进行中）：NR PDSCH 编码链路（BLER）+ HARQ 软合并；待做 PUSCH/PDCCH/PUCCH/PBCH-SSB/PRACH。
+- **40 个单元测试全绿**，信道编码逐比特对齐 MATLAB（本机 5G/LTE Toolbox 数据提取）。
+
+## 构建与运行
+
+依赖：MSYS2 UCRT64 的 `g++`（≥ 13，本机 14.2.0）。无需 CMake/Eigen/FFTW。
+
+```powershell
+.\build.ps1 -All        # 构建（-Clean 全量重建，-Tests 只构建测试）
+.\bin\phy_tests.exe     # 单元测试
+
+# M0: 无编码 AWGN 链路
+.\bin\phy_sim.exe --config configs\nr_cpofdm_awgn_16qam.json --out results
+
+# M1: DM-RS + 衰落 + 信道估计 + MMSE
+.\bin\phy_sim.exe --sim pdsch_tdl --config configs\nr_pdsch_dmrs_tdl_epa_16qam.json --out results
+
+# M3: 编码 PDSCH 链路（BLER）
+.\bin\phy_sim.exe --sim pdsch_coded --config configs\nr_pdsch_coded_awgn_16qam.json --out results
+
+# M3: PDSCH + HARQ（1 次重传软合并）
+.\bin\phy_sim.exe --sim pdsch_coded --qam 16qam --mu 1 --rb 25 --snr 6:8:0.5 --code-rate 0.5 --max-retx 1 --out results
+
+# 浏览器打开 results\<name>.html 查看曲线
+```
+
+## 目录
+
+```
+include/phy/  公共头文件（common/dsp/nr/channel/est/coding/sim）
+src/          实现（对应头文件分层）
+apps/         CLI 入口 phy_sim
+tests/        单元测试（自研微型框架）
+configs/      JSON 仿真配置
+tools/        数据表生成工具（依赖本机 MATLAB，生成结果已提交）
+docs/         路线图与架构文档
+results/      仿真输出（不入库）
+```
+
+详见 `docs/00_ROADMAP.md`、`docs/01_ARCHITECTURE.md`、`CHANGELOG.md`。

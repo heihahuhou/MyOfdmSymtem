@@ -1,0 +1,348 @@
+// apps/phy_sim.cpp
+// PHYSim command-line entry point.
+//
+// Usage:
+//   phy_sim --config configs/nr_cpofdm_awgn_16qam.json --out results
+//   phy_sim --sim pdsch_tdl --qam qpsk --mu 1 --rb 52 --snr 0:20:2 --channel epa
+//
+// Sim types (M0/M1): "ofdm_awgn" (ideal AWGN link) and "pdsch_tdl" (DM-RS + fading + LS/MMSE).
+#include <cstdio>
+#include <cstdlib>
+#include <filesystem>
+#include <iostream>
+#include <map>
+#include <stdexcept>
+#include <string>
+
+#include "phy/common/json.h"
+#include "phy/common/mathx.h"
+#include "phy/sim/link_ofdm_awgn.h"
+#include "phy/sim/link_pdsch.h"
+#include "phy/sim/link_pdsch_coded.h"
+
+namespace fs = std::filesystem;
+using namespace phy;
+
+namespace {
+
+constexpr const char* kVersion = "0.2.0 (M3: coded PDSCH + LDPC + rate matching)";
+
+void print_usage() {
+  std::printf(
+      "PHYSim - 3GPP LTE/NR physical-layer link-level simulator\n"
+      "version: %s\n\n"
+      "Usage: phy_sim [options]\n\n"
+      "Options:\n"
+      "  --config <file>       read a JSON config (CLI options override it)\n"
+      "  --out <dir>           output directory (default: results)\n"
+      "  --sim <name>          sim type: ofdm_awgn | pdsch_tdl (default: ofdm_awgn)\n"
+      "  --name <str>          run name (determines output file names)\n"
+      "  --qam <qpsk|16qam|64qam|256qam>\n"
+      "  --mu <0..4>           numerology index (15/30/60/120/240 kHz)\n"
+      "  --rb <n>              number of occupied resource blocks\n"
+      "  --fft <n>             FFT size; 0 = auto (next power of two of 12*rb)\n"
+      "  --sym <n>             OFDM symbols per slot (default 14)\n"
+      "  --bit-order <block_i|interleaved>  bit-to-I/Q mapping order\n"
+      "  --snr <start:stop:step>  SNR sweep range (dB)\n"
+      "  --max-bits <n>        max bits per SNR point\n"
+      "  --seed <n>            RNG seed\n"
+      "  --rnti <n>            scrambling n_RNTI\n"
+      "  --channel <name>      (pdsch_tdl) awgn|epa|eva|etu|tdl_a\n"
+      "  --doppler <hz>        (pdsch_tdl) Doppler frequency\n"
+      "  --ds <ns>             (pdsch_tdl) delay spread for tdl_a\n"
+      "  --dmrs-l0 <n>         (pdsch_tdl) DM-RS symbol index\n"
+      "  --info                print build/platform info and exit\n"
+      "  -h, --help            show this help\n",
+      kVersion);
+}
+
+void apply_ofdm_json(sim::LinkConfig& cfg, const json::Value& v) {
+  if (v.has("name")) cfg.name = v["name"].as_string(cfg.name);
+
+  const json::Value& ofdm = v["ofdm"];
+  if (ofdm.has("mu")) cfg.ofdm.mu = ofdm["mu"].as_int(cfg.ofdm.mu);
+  if (ofdm.has("n_rb")) cfg.ofdm.n_rb = ofdm["n_rb"].as_int(cfg.ofdm.n_rb);
+  if (ofdm.has("n_fft")) cfg.ofdm.n_fft = ofdm["n_fft"].as_int(cfg.ofdm.n_fft);
+  if (ofdm.has("n_sym")) cfg.ofdm.n_sym = ofdm["n_sym"].as_int(cfg.ofdm.n_sym);
+  if (ofdm.has("extended_cp")) cfg.ofdm.extended_cp = ofdm["extended_cp"].as_bool(cfg.ofdm.extended_cp);
+
+  const json::Value& mod = v["modulation"];
+  if (mod.has("qam")) cfg.qam = nr::qam_from_string(mod["qam"].as_string("16qam"));
+  if (mod.has("bit_order")) {
+    const std::string s = mod["bit_order"].as_string("block_i");
+    cfg.bit_order = (s == "interleaved") ? nr::BitOrder::kInterleaved : nr::BitOrder::kBlockI;
+  }
+
+  const json::Value& sw = v["sweep"];
+  if (sw.has("snr_start_db")) cfg.snr_start_db = static_cast<float>(sw["snr_start_db"].as_double(cfg.snr_start_db));
+  if (sw.has("snr_stop_db")) cfg.snr_stop_db = static_cast<float>(sw["snr_stop_db"].as_double(cfg.snr_stop_db));
+  if (sw.has("snr_step_db")) cfg.snr_step_db = static_cast<float>(sw["snr_step_db"].as_double(cfg.snr_step_db));
+
+  const json::Value& stop = v["stop"];
+  if (stop.has("target_errors")) cfg.target_errors = stop["target_errors"].as_double(cfg.target_errors);
+  if (stop.has("max_bits")) cfg.max_bits = static_cast<std::uint64_t>(stop["max_bits"].as_double(double(cfg.max_bits)));
+  if (stop.has("min_slots")) cfg.min_slots = stop["min_slots"].as_int(cfg.min_slots);
+
+  if (v.has("seed")) cfg.seed = static_cast<std::uint64_t>(v["seed"].as_double(double(cfg.seed)));
+  if (v.has("rnti")) cfg.rnti = static_cast<std::uint32_t>(v["rnti"].as_int(static_cast<int>(cfg.rnti)));
+}
+
+void apply_pdsch_json(sim::PdschTdlConfig& cfg, const json::Value& v) {
+  apply_ofdm_json(cfg, v);
+  const json::Value& ch = v["channel"];
+  if (ch.has("type")) cfg.channel = ch["type"].as_string(cfg.channel);
+  if (ch.has("doppler_hz")) cfg.doppler_hz = ch["doppler_hz"].as_double(cfg.doppler_hz);
+  if (ch.has("delay_spread_ns")) cfg.delay_spread_ns = ch["delay_spread_ns"].as_double(cfg.delay_spread_ns);
+  if (ch.has("fade_mode")) cfg.fade_mode = ch["fade_mode"].as_string(cfg.fade_mode);
+  if (v.has("dmrs_l0")) cfg.dmrs_l0 = v["dmrs_l0"].as_int(cfg.dmrs_l0);
+  if (v.has("est_smooth")) cfg.est_smooth = v["est_smooth"].as_int(cfg.est_smooth);
+}
+
+bool apply_cli(sim::LinkConfig& cfg, const std::map<std::string, std::string>& kv, std::string& out_dir,
+               std::string& err) {
+  for (const auto& [k, val] : kv) {
+    try {
+      if (k == "qam") cfg.qam = nr::qam_from_string(val);
+      else if (k == "mu") cfg.ofdm.mu = std::stoi(val);
+      else if (k == "rb") cfg.ofdm.n_rb = std::stoi(val);
+      else if (k == "fft") cfg.ofdm.n_fft = std::stoi(val);
+      else if (k == "sym") cfg.ofdm.n_sym = std::stoi(val);
+      else if (k == "max-bits") cfg.max_bits = std::stoull(val);
+      else if (k == "min-slots") cfg.min_slots = std::stoi(val);
+      else if (k == "seed") cfg.seed = std::stoull(val);
+      else if (k == "rnti") cfg.rnti = static_cast<std::uint32_t>(std::stoul(val));
+      else if (k == "name") cfg.name = val;
+      else if (k == "out") out_dir = val;
+      else if (k == "bit-order") cfg.bit_order = (val == "interleaved") ? nr::BitOrder::kInterleaved : nr::BitOrder::kBlockI;
+      else if (k == "snr") {
+        float a = 0, b = 0, c = 0;
+        if (std::sscanf(val.c_str(), "%f:%f:%f", &a, &b, &c) != 3) throw std::runtime_error("bad --snr format");
+        cfg.snr_start_db = a;
+        cfg.snr_stop_db = b;
+        cfg.snr_step_db = c;
+      } else if (k == "config" || k == "sim" || k == "channel" || k == "doppler" || k == "ds" || k == "dmrs-l0" ||
+                 k == "fade-mode" || k == "est-smooth" || k == "code-rate" || k == "ldpc-iter" || k == "max-retx") {
+        // handled elsewhere (apply_pdsch_cli / main)
+      } else {
+        err = "unknown option --" + k;
+        return false;
+      }
+    } catch (const std::exception& e) {
+      err = std::string("bad value for --") + k + ": " + e.what();
+      return false;
+    }
+  }
+  return true;
+}
+
+// Applies the pdsch_tdl-specific CLI options after the common ones.
+void apply_pdsch_cli(sim::PdschTdlConfig& cfg, const std::map<std::string, std::string>& kv) {
+  if (const auto it = kv.find("channel"); it != kv.end()) cfg.channel = it->second;
+  if (const auto it = kv.find("doppler"); it != kv.end()) cfg.doppler_hz = std::stod(it->second);
+  if (const auto it = kv.find("ds"); it != kv.end()) cfg.delay_spread_ns = std::stod(it->second);
+  if (const auto it = kv.find("dmrs-l0"); it != kv.end()) cfg.dmrs_l0 = std::stoi(it->second);
+  if (const auto it = kv.find("fade-mode"); it != kv.end()) cfg.fade_mode = it->second;
+  if (const auto it = kv.find("est-smooth"); it != kv.end()) cfg.est_smooth = std::stoi(it->second);
+}
+
+void finalize_common(sim::LinkConfig& cfg) {
+  if (cfg.ofdm.n_fft <= 0) cfg.ofdm.n_fft = static_cast<int>(math::next_pow2(static_cast<std::size_t>(cfg.ofdm.n_rb * 12)));
+}
+
+bool write_outputs(const std::string& out_dir, const sim::SweepResult& res) {
+  std::error_code ec;
+  fs::create_directories(out_dir, ec);
+  if (ec) {
+    std::cerr << "cannot create output dir " << out_dir << ": " << ec.message() << "\n";
+    return false;
+  }
+  const std::string base = (fs::path(out_dir) / res.name).string();
+  const std::string csv_path = base + ".csv";
+  const std::string html_path = base + ".html";
+  const std::string json_path = base + ".json";
+  bool ok = true;
+  if (!sim::write_csv(csv_path, res)) { std::cerr << "failed to write " << csv_path << "\n"; ok = false; }
+  if (!sim::write_html(html_path, res)) { std::cerr << "failed to write " << html_path << "\n"; ok = false; }
+  std::FILE* f = std::fopen(json_path.c_str(), "wb");
+  if (f) {
+    const std::string s = sim::to_json(res);
+    std::fwrite(s.data(), 1, s.size(), f);
+    std::fclose(f);
+  } else {
+    std::cerr << "failed to write " << json_path << "\n";
+    ok = false;
+  }
+  std::printf("outputs: %s\n         %s\n         %s\n", csv_path.c_str(), html_path.c_str(), json_path.c_str());
+  return ok;
+}
+
+}  // namespace
+
+int main(int argc, char** argv) {
+  std::string sim_type = "ofdm_awgn";
+  std::string out_dir = "results";
+  std::string config_path;
+  std::map<std::string, std::string> kv;
+
+  for (int i = 1; i < argc; ++i) {
+    std::string a = argv[i];
+    if (a == "-h" || a == "--help") { print_usage(); return 0; }
+    if (a == "--info") {
+      std::printf("PHYSim %s\n", kVersion);
+      std::printf("build: %s %s, C++%ld\n", __DATE__, __TIME__, static_cast<long>(__cplusplus / 100));
+#ifdef __AVX2__
+      std::printf("simd: AVX2\n");
+#else
+      std::printf("simd: scalar\n");
+#endif
+#ifdef _OPENMP
+      std::printf("openmp: enabled\n");
+#else
+      std::printf("openmp: disabled\n");
+#endif
+      return 0;
+    }
+    if (a.rfind("--", 0) != 0) {
+      std::fprintf(stderr, "unknown argument: %s\n", a.c_str());
+      return 2;
+    }
+    std::string key = a.substr(2);
+    std::string val;
+    const auto eq = key.find('=');
+    if (eq != std::string::npos) {
+      val = key.substr(eq + 1);
+      key = key.substr(0, eq);
+    } else {
+      if (i + 1 >= argc) { std::fprintf(stderr, "option --%s needs a value\n", key.c_str()); return 2; }
+      val = argv[++i];
+    }
+    if (key == "config") config_path = val;
+    else if (key == "sim") sim_type = val;
+    else kv[key] = val;
+  }
+
+  if (sim_type == "ofdm_awgn") {
+    sim::OfdmAwgnConfig cfg;
+    cfg.ofdm.n_fft = 0;
+    cfg.ofdm.mu = 1;
+    cfg.ofdm.n_rb = 52;
+    cfg.ofdm.n_sym = 14;
+
+    if (!config_path.empty()) {
+      json::Value v;
+      std::string err;
+      if (!json::load_file(config_path, v, err)) { std::cerr << err << "\n"; return 1; }
+      try { apply_ofdm_json(cfg, v); } catch (const std::exception& e) { std::cerr << "config error: " << e.what() << "\n"; return 1; }
+    }
+    std::string err;
+    if (!apply_cli(cfg, kv, out_dir, err)) { std::cerr << err << "\n"; return 2; }
+    finalize_common(cfg);
+    if (cfg.ofdm.occupied_sc() > cfg.ofdm.n_fft) { std::cerr << "occupied subcarriers exceed FFT size\n"; return 1; }
+
+    std::printf("PHYSim %s\n", kVersion);
+    std::printf("link  : %s\nwave  : CP-OFDM, mu=%d (%.0f kHz), n_fft=%d, n_rb=%d, n_sym=%d\n", cfg.name.c_str(),
+                cfg.ofdm.mu, cfg.ofdm.scs_khz(), cfg.ofdm.n_fft, cfg.ofdm.n_rb, cfg.ofdm.n_sym);
+    std::printf("mod   : %s, bits/slot=%llu\n", nr::qam_to_string(cfg.qam),
+                static_cast<unsigned long long>(sim::slot_bits(cfg)));
+    std::printf("sweep : SNR %.1f..%.1f dB step %.1f\n\n", cfg.snr_start_db, cfg.snr_stop_db, cfg.snr_step_db);
+
+    sim::SweepResult res;
+    try { res = sim::run_ofdm_awgn_sweep(cfg, true); }
+    catch (const std::exception& e) { std::cerr << "simulation failed: " << e.what() << "\n"; return 1; }
+    std::printf("\n%s", sim::console_table(res).c_str());
+    std::printf("\nelapsed %.2f s, throughput %.1f Mbps\n", res.elapsed_s, res.throughput_mbps);
+    return write_outputs(out_dir, res) ? 0 : 1;
+  }
+
+  if (sim_type == "pdsch_tdl") {
+    sim::PdschTdlConfig cfg;
+    cfg.ofdm.n_fft = 0;
+    cfg.ofdm.mu = 1;
+    cfg.ofdm.n_rb = 52;
+    cfg.ofdm.n_sym = 14;
+
+    if (!config_path.empty()) {
+      json::Value v;
+      std::string err;
+      if (!json::load_file(config_path, v, err)) { std::cerr << err << "\n"; return 1; }
+      try { apply_pdsch_json(cfg, v); } catch (const std::exception& e) { std::cerr << "config error: " << e.what() << "\n"; return 1; }
+    }
+    std::string err;
+    if (!apply_cli(cfg, kv, out_dir, err)) { std::cerr << err << "\n"; return 2; }
+    apply_pdsch_cli(cfg, kv);
+    finalize_common(cfg);
+    if (cfg.ofdm.occupied_sc() > cfg.ofdm.n_fft) { std::cerr << "occupied subcarriers exceed FFT size\n"; return 1; }
+
+    std::printf("PHYSim %s\n", kVersion);
+    std::printf("link  : %s\nwave  : CP-OFDM, mu=%d (%.0f kHz), n_fft=%d, n_rb=%d, n_sym=%d\n", cfg.name.c_str(),
+                cfg.ofdm.mu, cfg.ofdm.scs_khz(), cfg.ofdm.n_fft, cfg.ofdm.n_rb, cfg.ofdm.n_sym);
+    std::printf("mod   : %s, channel=%s (doppler %.1f Hz, ds %.0f ns), dmrs_l0=%d, bits/slot=%llu\n",
+                nr::qam_to_string(cfg.qam), cfg.channel.c_str(), cfg.doppler_hz, cfg.delay_spread_ns, cfg.dmrs_l0,
+                static_cast<unsigned long long>(sim::pdsch_slot_bits(cfg)));
+    std::printf("sweep : SNR %.1f..%.1f dB step %.1f\n\n", cfg.snr_start_db, cfg.snr_stop_db, cfg.snr_step_db);
+
+    sim::SweepResult res;
+    try { res = sim::run_pdsch_tdl_sweep(cfg, true); }
+    catch (const std::exception& e) { std::cerr << "simulation failed: " << e.what() << "\n"; return 1; }
+    std::printf("\n%s", sim::console_table(res).c_str());
+    std::printf("\nelapsed %.2f s, throughput %.1f Mbps\n", res.elapsed_s, res.throughput_mbps);
+    return write_outputs(out_dir, res) ? 0 : 1;
+  }
+
+  if (sim_type == "pdsch_coded") {
+    sim::PdschCodedConfig cfg;
+    cfg.ofdm.n_fft = 0;
+    cfg.ofdm.mu = 1;
+    cfg.ofdm.n_rb = 52;
+    cfg.ofdm.n_sym = 14;
+
+    if (!config_path.empty()) {
+      json::Value v;
+      std::string err;
+      if (!json::load_file(config_path, v, err)) { std::cerr << err << "\n"; return 1; }
+      try {
+        apply_ofdm_json(cfg, v);
+        const json::Value& ch = v["channel"];
+        if (ch.has("type")) cfg.channel = ch["type"].as_string(cfg.channel);
+        if (ch.has("doppler_hz")) cfg.doppler_hz = ch["doppler_hz"].as_double(cfg.doppler_hz);
+        if (ch.has("delay_spread_ns")) cfg.delay_spread_ns = ch["delay_spread_ns"].as_double(cfg.delay_spread_ns);
+        if (v.has("dmrs_l0")) cfg.dmrs_l0 = v["dmrs_l0"].as_int(cfg.dmrs_l0);
+        if (v.has("est_smooth")) cfg.est_smooth = v["est_smooth"].as_int(cfg.est_smooth);
+        if (v.has("code_rate")) cfg.code_rate = v["code_rate"].as_double(cfg.code_rate);
+        if (v.has("ldpc_iter")) cfg.ldpc_iter = v["ldpc_iter"].as_int(cfg.ldpc_iter);
+        if (v.has("max_retx")) cfg.max_retx = v["max_retx"].as_int(cfg.max_retx);
+      } catch (const std::exception& e) { std::cerr << "config error: " << e.what() << "\n"; return 1; }
+    }
+    std::string err;
+    if (!apply_cli(cfg, kv, out_dir, err)) { std::cerr << err << "\n"; return 2; }
+    if (const auto it = kv.find("channel"); it != kv.end()) cfg.channel = it->second;
+    if (const auto it = kv.find("doppler"); it != kv.end()) cfg.doppler_hz = std::stod(it->second);
+    if (const auto it = kv.find("ds"); it != kv.end()) cfg.delay_spread_ns = std::stod(it->second);
+    if (const auto it = kv.find("dmrs-l0"); it != kv.end()) cfg.dmrs_l0 = std::stoi(it->second);
+    if (const auto it = kv.find("est-smooth"); it != kv.end()) cfg.est_smooth = std::stoi(it->second);
+    if (const auto it = kv.find("code-rate"); it != kv.end()) cfg.code_rate = std::stod(it->second);
+    if (const auto it = kv.find("ldpc-iter"); it != kv.end()) cfg.ldpc_iter = std::stoi(it->second);
+    if (const auto it = kv.find("max-retx"); it != kv.end()) cfg.max_retx = std::stoi(it->second);
+    finalize_common(cfg);
+    if (cfg.ofdm.occupied_sc() > cfg.ofdm.n_fft) { std::cerr << "occupied subcarriers exceed FFT size\n"; return 1; }
+
+    std::printf("PHYSim %s\n", kVersion);
+    std::printf("link  : %s\nwave  : CP-OFDM, mu=%d (%.0f kHz), n_fft=%d, n_rb=%d, n_sym=%d\n", cfg.name.c_str(),
+                cfg.ofdm.mu, cfg.ofdm.scs_khz(), cfg.ofdm.n_fft, cfg.ofdm.n_rb, cfg.ofdm.n_sym);
+    std::printf("mod   : %s, code_rate=%.2f, channel=%s (doppler %.1f Hz, ds %.0f ns), dmrs_l0=%d\n",
+                nr::qam_to_string(cfg.qam), cfg.code_rate, cfg.channel.c_str(), cfg.doppler_hz, cfg.delay_spread_ns,
+                cfg.dmrs_l0);
+    std::printf("sweep : SNR %.1f..%.1f dB step %.1f, min_slots=%d\n\n", cfg.snr_start_db, cfg.snr_stop_db,
+                cfg.snr_step_db, cfg.min_slots);
+
+    sim::SweepResult res;
+    try { res = sim::run_pdsch_coded_sweep(cfg, true); }
+    catch (const std::exception& e) { std::cerr << "simulation failed: " << e.what() << "\n"; return 1; }
+    std::printf("\n%s", sim::console_table(res).c_str());
+    std::printf("\nelapsed %.2f s\n", res.elapsed_s);
+    return write_outputs(out_dir, res) ? 0 : 1;
+  }
+
+  std::cerr << "unknown sim type: " << sim_type << " (use ofdm_awgn, pdsch_tdl or pdsch_coded)\n";
+  return 2;
+}

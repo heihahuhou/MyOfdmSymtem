@@ -1,0 +1,43 @@
+// phy/nr/modulation.h
+// Digital modulation / demodulation and LLR computation.
+// Spec: TS 38.211 5.1.2 (scrambling), 5.1.3 (modulation mapping); TS 38.211 Table 5.1.3-1.
+//
+// [IMPORTANT] The bit-to-I/Q ordering (bit_order) has two popular implementations:
+//   kBlockI    : first half of the bits -> I, second half -> Q (srsRAN style, default)
+//   kInterleaved: even bits -> I, odd bits -> Q
+// Both give the same constellation and Gray property, hence the same BER; only the bit
+// ordering differs. This is locked down once standard test vectors are introduced in M2.
+#pragma once
+
+#include <cstddef>
+#include <string>
+
+#include "phy/common/types.h"
+
+namespace phy::nr {
+
+enum class Qam { kQPSK = 2, kQAM16 = 4, kQAM64 = 6, kQAM256 = 8 };
+
+enum class BitOrder { kBlockI = 0, kInterleaved = 1 };
+
+inline int qam_bits(Qam q) { return static_cast<int>(q); }
+inline int qam_order(Qam q) { return 1 << static_cast<int>(q); }
+
+Qam qam_from_string(const std::string& s);   // "qpsk"/"16qam"/"64qam"/"256qam"; throws on unknown
+const char* qam_to_string(Qam q);
+
+// Constellation normalization factor (so that E[|s|^2] = 1)
+float qam_norm(Qam q);
+
+// Modulate: bits must be at least n_sym * qam_bits(q)
+void qam_modulate(const bvec& bits, std::size_t n_sym, Qam q, cf* out, BitOrder order = BitOrder::kBlockI);
+
+// Demodulate: max-log LLR, llr = ln(P(b=0)/P(b=1)) > 0 means bit 0.
+// noise_var is the total complex noise variance E[|n|^2] on this RE.
+void qam_llr(const cf* in, std::size_t n_sym, Qam q, float noise_var, float* llr,
+             BitOrder order = BitOrder::kBlockI);
+
+// Hard decision: LLR -> bit
+inline std::uint8_t llr_hard(float l) { return l > 0.f ? 0u : 1u; }
+
+}  // namespace phy::nr

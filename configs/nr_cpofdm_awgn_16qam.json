@@ -1,0 +1,10 @@
+{
+  "name": "nr_cpofdm_awgn_16qam",
+  "sim": { "type": "ofdm_awgn_uncoded" },
+  "ofdm": { "mu": 1, "n_rb": 52, "n_fft": 1024, "n_sym": 14, "extended_cp": false },
+  "modulation": { "qam": "16qam", "bit_order": "block_i" },
+  "sweep": { "snr_start_db": 0, "snr_stop_db": 20, "snr_step_db": 2 },
+  "stop": { "target_errors": 400, "max_bits": 20000000 },
+  "seed": 20240501,
+  "rnti": 4660
+}
