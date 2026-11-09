@@ -22,7 +22,9 @@ std::uint32_t crc_generator(CrcType t) {
   switch (t) {
     case CrcType::CRC24A: return 0x864CFBu;
     case CrcType::CRC24B: return 0x800063u;
-    case CrcType::CRC24C: return 0xB2B9CBu;
+    // 38.212 5.1: g = D^24+D^23+D^21+D^20+D^17+D^15+D^13+D^12+D^8+D^4+D^2+D+1
+    // (verified against the polynomial table in the 5G Toolbox nrCRCEncode.m)
+    case CrcType::CRC24C: return 0xB2B117u;
     case CrcType::CRC16: return 0x1021u;
     case CrcType::CRC11: return 0x621u;
     case CrcType::CRC6: return 0x21u;

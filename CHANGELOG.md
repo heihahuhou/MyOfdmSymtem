@@ -2,6 +2,23 @@
 
 所有对用户可见的变更都记录在此。版本号遵循 `主.次.修订`：里程碑完成升"次"位，同一里程碑内的修复升"修订"位。每个版本对应一个 git tag，便于回退。
 
+## [0.2.6] — 2024（CRC24C 修正 + PDCCH/DCI）
+
+### 修复（重要）
+- **CRC24C 生成多项式错误**：原用 `0xB2B9CB`，正确为 **`0xB2B117`**（依据 5G Toolbox `nrCRCEncode.m` 的多项式表核对）。此前 PBCH/PDCCH 的 CRC 与自己一致、与标准不一致，回环测试发现不了。其余 5 个多项式（CRC6/11/16/24A/24B）核对无误。
+- 新增 `crc_matches_matlab_reference` 测试：6 个多项式 × 5 种长度共 30 组，逐比特对齐 MATLAB（`tools/gen_crc_ref.m` 复刻其位运算算法）。
+
+### 新增
+- **PDCCH / DCI 处理**（`nr::dci_encode` / `dci_decode` / `pdcch_scramble` / `pdcch_descramble_llr`）：
+  - CRC24C 覆盖 `[1×24, DCI]` 前缀构造 + RNTI 掩码（对齐 `nrDCIEncode`），再 Polar(9, iIL) + 速率匹配。
+  - 解码侧 Polar SC → 掩码 CRC 校验（错误 RNTI 必被拒绝）。
+  - PDCCH 加扰 `c_init = n_RNTI*2^16 + n_ID`（38.211 7.3.2.3）。
+- `dci_crc_matches_matlab_reference`：掩码 CRC 逐比特对齐 MATLAB（5 组，含 RNTI=0/1/4660/12345/65519）。
+
+### 验证
+- 50 cases, 0 failed。
+- 待补：PDCCH CCE/REG 交织、PDCCH DM-RS、多聚合等级盲检仿真。
+
 ## [0.2.5] — 2024（Polar 译码器三处正确性修复 + SSB 全链路）
 
 ### 新增
