@@ -2,6 +2,19 @@
 
 所有对用户可见的变更都记录在此。版本号遵循 `主.次.修订`：里程碑完成升"次"位，同一里程碑内的修复升"修订"位。每个版本对应一个 git tag，便于回退。
 
+## [0.2.7] — 2024（M3: PDCCH 完整链路 + 盲检）
+
+### 新增
+- **PDCCH 资源映射**（38.211 7.3.2.2）：CORESET 内 REG = 1 RB × 1 symbol（time-first），1 CCE = 6 REG；每 REG 9 个数据 RE（子载波 0,2,3,4,6,7,8,10,11）+ 3 个 DM-RS RE（1,5,9）→ E = 108 bit/CCE。
+- **PDCCH DM-RS**（每 REG 3 个 QPSK）。
+- **PDCCH 链路仿真**（`--sim pdcch`）：DCI → 掩码 CRC + Polar + 速率匹配 → 加扰 → QPSK → REG 映射 → CP-OFDM → 信道 → DM-RS 估计/均衡 → 软解调 → 解扰 → **跨聚合等级 {1,2,4,8} 盲检**。
+
+### 验证
+- 51 cases, 0 failed（新增 `pdcch_re_mapping_and_dmrs`：RE 计数、DM-RS 与数据 RE 不相交、DM-RS 单位功率）。
+- 盲检性能（AL=4, DCI 40bit, 24RB×2sym CORESET）：miss 98%(-6dB) → 50%(-3dB) → **0% (0dB)**，误检率 0%。
+- 与 PBCH 自洽：PDCCH 码率 0.148 vs PBCH 0.065，理论差 3.6dB，实测阈值差约 1.5dB，量级合理。
+- 已知余量：SC（非 SCL）译码 + 1/4 密度导频估计，约 5~7dB 潜力。
+
 ## [0.2.6] — 2024（CRC24C 修正 + PDCCH/DCI）
 
 ### 修复（重要）

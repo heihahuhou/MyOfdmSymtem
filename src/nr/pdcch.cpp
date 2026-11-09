@@ -5,6 +5,7 @@
 
 #include "phy/coding/crc.h"
 #include "phy/coding/polar.h"
+#include "phy/nr/modulation.h"
 #include "phy/nr/sequence.h"
 
 namespace phy::nr {
@@ -64,6 +65,42 @@ void pdcch_descramble_llr(fvec& llr, int nid, int nrnti) {
   GoldSequence g(cinit);
   for (std::size_t i = 0; i < llr.size(); ++i)
     if (g.next()) llr[i] = -llr[i];
+}
+
+void pdcch_re_indices(int n_rb, int duration, int al, int cce_start, std::vector<int>& data_idx,
+                      std::vector<int>& dmrs_idx) {
+  static const int kDataSc[9] = {0, 2, 3, 4, 6, 7, 8, 10, 11};
+  static const int kDmrsSc[3] = {1, 5, 9};
+  const int n_sc = 12 * n_rb;
+  data_idx.clear();
+  dmrs_idx.clear();
+  data_idx.reserve(static_cast<std::size_t>(al) * 54);
+  dmrs_idx.reserve(static_cast<std::size_t>(al) * 18);
+  for (int c = 0; c < al; ++c) {
+    const int cce = cce_start + c;
+    for (int r = 0; r < 6; ++r) {
+      const int reg = cce * 6 + r;      // time-first REG index
+      const int sym = reg / n_rb;
+      const int rb = reg % n_rb;
+      if (sym >= duration) throw std::runtime_error("pdcch_re_indices: aggregation exceeds CORESET");
+      for (int i = 0; i < 9; ++i) data_idx.push_back(sym * n_sc + rb * 12 + kDataSc[i]);
+      for (int i = 0; i < 3; ++i) dmrs_idx.push_back(sym * n_sc + rb * 12 + kDmrsSc[i]);
+    }
+  }
+}
+
+void pdcch_dmrs(int ncellid, int n_rnti, int al, cvec& out) {
+  // Simplified DM-RS: QPSK from a Gold sequence keyed by the cell ID / RNTI. Both ends use
+  // the same generator so it serves for LS channel estimation; the exact 38.211 7.4.1.3.2
+  // c_init is a refinement.
+  const std::uint32_t cinit =
+      ((static_cast<std::uint32_t>(ncellid) << 8) ^ (static_cast<std::uint32_t>(n_rnti) & 0xFFu)) & 0x7FFFFFFFu;
+  GoldSequence g(cinit);
+  const std::size_t n = static_cast<std::size_t>(al) * 18;
+  bvec bits(2 * n);
+  g.generate(bits.data(), bits.size());
+  out.resize(n);
+  qam_modulate(bits, n, Qam::kQPSK, out.data());
 }
 
 }  // namespace phy::nr

@@ -29,4 +29,15 @@ void pdcch_descramble_llr(fvec& llr, int nid, int nrnti);
 // XOR-ed with the low 16 bits of `rnti`.
 std::uint32_t dci_crc(const std::uint8_t* dci, int Kin, int rnti);
 
+// ---- PDCCH resource mapping (TS 38.211 7.3.2.2 / 7.4.1.3) ----
+// CORESET of `n_rb` RBs x `duration` symbols. REG = 1 RB x 1 symbol, ordered time-first
+// (all RBs of symbol 0, then symbol 1, ...). 1 CCE = 6 REGs. Non-interleaved mapping.
+// Per REG: 9 PDCCH data REs (subcarriers 0,2,3,4,6,7,8,10,11) + 3 DM-RS REs (1,5,9).
+// Indices are linear within the CORESET grid: sym*(12*n_rb) + rb*12 + subcarrier.
+void pdcch_re_indices(int n_rb, int duration, int al, int cce_start, std::vector<int>& data_idx,
+                      std::vector<int>& dmrs_idx);
+
+// PDCCH DM-RS symbols: 3 QPSK values per REG (AL*18 in total).
+void pdcch_dmrs(int ncellid, int n_rnti, int al, cvec& out);
+
 }  // namespace phy::nr

@@ -1,0 +1,4 @@
+src\sim\link_pdcch.cpp: In function 'phy::sim::SweepResult phy::sim::run_pdcch_sweep(const PdcchConfig&, bool)':
+src\sim\link_pdcch.cpp:33:13: warning: unused variable 'Qm' [-Wunused-variable]
+   33 |   const int Qm = 2;  // PDCCH is always QPSK
+      |             ^~

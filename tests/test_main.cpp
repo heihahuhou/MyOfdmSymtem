@@ -1233,6 +1233,32 @@ TEST(dci_pdcch_scrambling_involution) {
   for (int i = 0; i < 288; ++i) CHECK((llr[static_cast<std::size_t>(i)] < 0.f) == (seq[static_cast<std::size_t>(i)] == 1u));
 }
 
+TEST(pdcch_re_mapping_and_dmrs) {
+  std::vector<int> d, m;
+  nr::pdcch_re_indices(24, 2, 1, 0, d, m);
+  CHECK(static_cast<int>(d.size()) == 54);   // 6 REG x 9 data RE
+  CHECK(static_cast<int>(m.size()) == 18);   // 6 REG x 3 DM-RS RE
+  nr::pdcch_re_indices(24, 2, 4, 0, d, m);
+  CHECK(static_cast<int>(d.size()) == 216);
+  CHECK(static_cast<int>(m.size()) == 72);
+  // E = 2 bits per QPSK RE -> 108 bits per CCE (matches TS 38.212 7.3.4)
+  CHECK(static_cast<int>(d.size()) * 2 == 108 * 4);
+
+  // data and DM-RS RE sets must be disjoint, and all indices in range
+  std::vector<int> all = d;
+  all.insert(all.end(), m.begin(), m.end());
+  std::sort(all.begin(), all.end());
+  CHECK(std::adjacent_find(all.begin(), all.end()) == all.end());
+  for (int idx : all) CHECK(idx >= 0 && idx < 2 * 12 * 24);
+
+  cvec dmrs;
+  nr::pdcch_dmrs(499, 4660, 4, dmrs);
+  CHECK(dmrs.size() == 72);
+  double max_dev = 0;
+  for (const auto& v : dmrs) max_dev = std::max(max_dev, std::fabs(double(std::abs(v)) - 1.0));
+  CHECK(max_dev < 1e-5);
+}
+
 int main() {
   std::printf("PHYSim unit tests\n-----------------\n");
   int failed_cases = 0;
