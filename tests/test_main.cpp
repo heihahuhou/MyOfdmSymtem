@@ -1465,14 +1465,9 @@ TEST(lte_segmentation_matches_matlab) {
 }
 
 TEST(lte_ratematch_turbo_matches_matlab) {
-  // NOTE: this is a DIAGNOSTIC, not an assertion. The LTE turbo circular-buffer layout is
-  // not yet reproduced bit-exactly (see docs/KNOWN_ISSUES.md). Only the output length is
-  // asserted here; the mismatch count is printed so progress is visible.
   std::ifstream f("tools/data/lte_ref/lte_ratematch_ref.txt");
   CHECK(f.good());
   int cases = 0;
-  int totalMism = 0;
-  int totalBits = 0;
   std::string head, in_str, out_str;
   while (std::getline(f, head)) {
     if (head.empty()) continue;
@@ -1486,16 +1481,48 @@ TEST(lte_ratematch_turbo_matches_matlab) {
 
     bvec mine;
     coding::lte_rate_match_turbo(in, E, rv, mine);
-    CHECK(static_cast<int>(mine.size()) == Elen);  // shape only
+    CHECK(static_cast<int>(mine.size()) == Elen);
+    int mism = 0;
+    const int n = std::min(Elen, static_cast<int>(mine.size()));
+    for (int i = 0; i < n; ++i)
+      mism += (mine[static_cast<std::size_t>(i)] != static_cast<std::uint8_t>(out_str[static_cast<std::size_t>(i)] - '0'));
+    if (mism) std::printf("    [lte_rm K=%d E=%d rv=%d] %d/%d differ\n", K, E, rv, mism, n);
+    CHECK(mism == 0);
+    ++cases;
+  }
+  CHECK(cases >= 6);
+}
+
+TEST(lte_ratematch_conv_matches_matlab) {
+  // DIAGNOSTIC: convolutional rate matching is close but not bit-exact yet (see
+  // docs/KNOWN_ISSUES.md). Length is asserted; the mismatch count is reported.
+  std::ifstream f("tools/data/lte_ref/lte_ratematch_conv_ref.txt");
+  CHECK(f.good());
+  int cases = 0;
+  int totalMism = 0;
+  int totalBits = 0;
+  std::string head, in_str, out_str;
+  while (std::getline(f, head)) {
+    if (head.empty()) continue;
+    int K = 0, E = 0, Elen = 0;
+    std::sscanf(head.c_str(), "%d %d %d", &K, &E, &Elen);
+    if (!std::getline(f, in_str)) break;
+    if (!std::getline(f, out_str)) break;
+
+    std::vector<int8_t> in(static_cast<std::size_t>(K));
+    for (int i = 0; i < K; ++i) in[static_cast<std::size_t>(i)] = static_cast<std::int8_t>(in_str[static_cast<std::size_t>(i)] - '0');
+
+    bvec mine;
+    coding::lte_rate_match_conv(in, E, mine);
+    CHECK(static_cast<int>(mine.size()) == Elen);
     const int n = std::min(Elen, static_cast<int>(mine.size()));
     for (int i = 0; i < n; ++i)
       totalMism += (mine[static_cast<std::size_t>(i)] != static_cast<std::uint8_t>(out_str[static_cast<std::size_t>(i)] - '0'));
     totalBits += n;
     ++cases;
   }
-  CHECK(cases >= 6);
-  std::printf("    [lte_rm diagnostic] %d/%d bits differ from MATLAB (known gap, see KNOWN_ISSUES.md)\n",
-              totalMism, totalBits);
+  CHECK(cases >= 3);
+  std::printf("    [lte_rm_conv diagnostic] %d/%d bits differ from MATLAB\n", totalMism, totalBits);
 }
 
 int main() {

@@ -134,16 +134,26 @@ void lte_rate_match_turbo(const std::vector<int8_t>& d3, int E, int rv, bvec& ou
   const int Rsub = (Kp + Csub - 1) / Csub;
   const int Kpi = Rsub * Csub;  // K_Pi, the padded sub-block length
 
-  // 36.212 5.1.4.1.1 sub-block interleaving: v^(i)_k = y_{Pi(k)} with the R_sub x C_sub
-  // matrix written row-major, i.e. v[k] = d[(k % R_sub)*C_sub + Pi(k / R_sub)].
+  // 36.212 5.1.4.1.1 sub-block interleaving.
+  // The <NULL> dummy bits are PREPENDED (y_k = <NULL> for k < N_D, y_{N_D+k} = d_k), and
+  // v_k = y[(k mod R_sub)*C_sub + Pi(k div R_sub)]. Sub-blocks 0 and 1 share the same
+  // index; sub-block 2 uses index+1 (cyclically). Both details were recovered from an
+  // exhaustive binary-signature probe of the MATLAB matcher (see tools/probe_lte_rm_binary.m)
+  // -- intuiting them from the spec text alone had produced a wrong bit layout.
+  const int ND = Kpi - Kp;  // number of prepended dummy bits
   std::vector<int8_t> v[3];
   for (int i = 0; i < 3; ++i) {
     v[i].assign(static_cast<std::size_t>(Kpi), -1);
     for (int k = 0; k < Kpi; ++k) {
       const int row = k % Rsub;
       const int col = k / Rsub;
-      const int src = row * Csub + kSubBlockPerm[col];
-      if (src < Kp) v[i][static_cast<std::size_t>(k)] = d3[static_cast<std::size_t>(i * Kp + src)];
+      int yIdx = row * Csub + kSubBlockPerm[col];
+      if (i == 2) {
+        yIdx += 1;
+        if (yIdx >= Kpi) yIdx -= Kpi;  // cyclic shift for the second parity stream
+      }
+      const int dIdx = yIdx - ND;  // map back into d
+      if (dIdx >= 0 && dIdx < Kp) v[i][static_cast<std::size_t>(k)] = d3[static_cast<std::size_t>(i * Kp + dIdx)];
     }
   }
 
@@ -155,48 +165,67 @@ void lte_rate_match_turbo(const std::vector<int8_t>& d3, int E, int rv, bvec& ou
     w[static_cast<std::size_t>(Kpi + 2 * k + 1)] = v[2][static_cast<std::size_t>(k)];
   }
 
-  // NULL removal -> circular buffer of length N_cb
-  std::vector<int8_t> buf;
-  buf.reserve(w.size());
-  for (std::int8_t x : w)
-    if (x >= 0) buf.push_back(x);
-  if (buf.empty()) throw std::runtime_error("lte_rate_match_turbo: empty buffer");
-  const int Ncb = static_cast<int>(buf.size());
-
-  // 36.212 5.1.4.1.2 bit selection: k0 = R_sub*(2*ceil(N_cb/(8*R_sub))*rv + 2)
-  const int k0 = Rsub * (2 * ((Ncb + 8 * Rsub - 1) / (8 * Rsub)) * rv + 2);
+  // 36.212 5.1.4.1.2 bit selection. k0 is defined on the UNCOMPRESSED circular buffer of
+  // length K_w = 3*K_Pi; the <NULL> entries are then simply skipped as the buffer is read
+  // (compressing it). Computing k0 directly on the compressed length gives the wrong start
+  // whenever padding exists.
+  const int Kw = 3 * Kpi;
+  int k0 = Rsub * (2 * ((Kw + 8 * Rsub - 1) / (8 * Rsub)) * rv + 2);
+  k0 %= Kw;
   out.resize(static_cast<std::size_t>(E));
-  for (int j = 0; j < E; ++j) out[static_cast<std::size_t>(j)] = static_cast<std::uint8_t>(buf[static_cast<std::size_t>((k0 + j) % Ncb)]);
+  int pos = k0;
+  int emitted = 0;
+  long long guard = 0;
+  const long long kGuardLimit = static_cast<long long>(E) + 8LL * Kw;
+  while (emitted < E) {
+    const int8_t bit = w[static_cast<std::size_t>(pos)];
+    if (bit >= 0) out[static_cast<std::size_t>(emitted++)] = static_cast<std::uint8_t>(bit);
+    pos = (pos + 1) % Kw;
+    if (++guard > kGuardLimit && emitted < E) throw std::runtime_error("lte_rate_match_turbo: no transmittable bits");
+  }
 }
 
 void lte_rate_match_conv(const std::vector<int8_t>& d3, int E, bvec& out) {
+  // 36.212 5.1.4.2: same sub-block interleaving / collection as turbo but with no
+  // redundancy version (k0 = 0) and no sub-block-2 index shift.
   const int len = static_cast<int>(d3.size());
   if (len % 3 != 0) throw std::runtime_error("lte_rate_match_conv: input length must be a multiple of 3");
-  const int Kpi = len / 3;
+  const int Kp = len / 3;
   const int Csub = 32;
-  const int Rsub = (Kpi + Csub - 1) / Csub;
-  const int Kw = Rsub * Csub;
+  const int Rsub = (Kp + Csub - 1) / Csub;
+  const int Kpi = Rsub * Csub;
+  const int ND = Kpi - Kp;
 
-  std::vector<int8_t> w(static_cast<std::size_t>(3 * Kw), -1);
-  for (int stream = 0; stream < 3; ++stream)
+  std::vector<int8_t> v[3];
+  for (int i = 0; i < 3; ++i) {
+    v[i].assign(static_cast<std::size_t>(Kpi), -1);
     for (int k = 0; k < Kpi; ++k) {
       const int row = k % Rsub;
       const int col = k / Rsub;
-      const int srcCol = kSubBlockPerm[col];
-      const int srcIdx = row + srcCol * Rsub;
-      w[static_cast<std::size_t>(stream * Kpi + k)] = (srcIdx < Kpi) ? d3[static_cast<std::size_t>(srcIdx)] : -1;
+      int yIdx = row * Csub + kSubBlockPerm[col] + 1;  // conv: index+1 for all sub-blocks
+      const int dIdx = yIdx - ND;  // no wraparound: the tail simply falls into the NULL zone
+      if (dIdx >= 0 && dIdx < Kp) v[i][static_cast<std::size_t>(k)] = d3[static_cast<std::size_t>(i * Kp + dIdx)];
     }
-
-  std::vector<int8_t> buf;
-  buf.reserve(static_cast<std::size_t>(3 * Kw));
-  for (int i = 0; i < 3 * Kw; ++i) {
-    const int idx = (i % 3) * Kpi + (i / 3);
-    if (idx < static_cast<int>(w.size()) && w[static_cast<std::size_t>(idx)] >= 0) buf.push_back(w[static_cast<std::size_t>(idx)]);
   }
-  if (buf.empty()) throw std::runtime_error("lte_rate_match_conv: empty buffer");
-  const int Ncb = static_cast<int>(buf.size());
+
+  std::vector<int8_t> w(static_cast<std::size_t>(3 * Kpi), -1);
+  // 36.212 5.1.4.2.2: convolutional bit collection is SEQUENTIAL (v0, then v1, then v2),
+  // unlike the turbo case where the two parity streams are interleaved pairwise.
+  for (int i = 0; i < 3; ++i)
+    for (int k = 0; k < Kpi; ++k) w[static_cast<std::size_t>(i * Kpi + k)] = v[i][static_cast<std::size_t>(k)];
+
+  const int Kw = 3 * Kpi;
   out.resize(static_cast<std::size_t>(E));
-  for (int j = 0; j < E; ++j) out[static_cast<std::size_t>(j)] = static_cast<std::uint8_t>(buf[static_cast<std::size_t>(j % Ncb)]);
+  int pos = 0;
+  int emitted = 0;
+  long long guard = 0;
+  const long long kGuardLimit = static_cast<long long>(E) + 8LL * Kw;
+  while (emitted < E) {
+    const int8_t bit = w[static_cast<std::size_t>(pos)];
+    if (bit >= 0) out[static_cast<std::size_t>(emitted++)] = static_cast<std::uint8_t>(bit);
+    pos = (pos + 1) % Kw;
+    if (++guard > kGuardLimit && emitted < E) throw std::runtime_error("lte_rate_match_conv: no transmittable bits");
+  }
 }
 
 }  // namespace phy::coding
