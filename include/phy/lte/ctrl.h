@@ -28,4 +28,15 @@ void lte_pcfich(int cfi, int n_cell_id, int ns, cvec& symbols);
 // CFI index into the 32-bit PCFICH codeword table (exposed for validation).
 const std::uint8_t* lte_pcfich_codeword(int cfi);
 
+// PBCH transport-channel processing (TS 36.212 5.3.1): 24-bit MIB -> CRC16 masked by the
+// antenna-port configuration -> tail-biting rate-1/3 convolutional coding -> rate matching
+// to 1920 bits. `n_ports` is 1, 2 or 4.
+void lte_bch_encode(const std::uint8_t* mib24, int n_ports, bvec& out1920);
+
+// Decode 1920 LLRs; returns true when the masked CRC16 checks out and fills the 24-bit MIB.
+bool lte_bch_decode(const float* llr1920, int n_ports, bvec& mib24);
+
+// CRC16 mask applied to the PBCH parity bits for a given antenna-port count.
+std::uint16_t lte_bch_crc_mask(int n_ports);
+
 }  // namespace phy::lte

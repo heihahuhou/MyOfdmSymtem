@@ -61,6 +61,46 @@ bool lte_dci_decode(const float* llr, int outlen, int rnti, int K, bvec& dci) {
   return true;
 }
 
+std::uint16_t lte_bch_crc_mask(int n_ports) {
+  // TS 36.212 5.3.1.1: the PBCH CRC16 is XORed with an antenna-configuration-dependent
+  // 16-bit sequence so that the UE can blind-detect the number of CRS ports.
+  switch (n_ports) {
+    case 1: return 0x0000u;
+    case 2: return 0xFFFFu;
+    case 4: return 0x5555u;
+    default: throw std::runtime_error("lte_bch_crc_mask: n_ports must be 1, 2 or 4");
+  }
+}
+
+void lte_bch_encode(const std::uint8_t* mib24, int n_ports, bvec& out1920) {
+  const std::uint16_t mask = lte_bch_crc_mask(n_ports);
+
+  bvec bits(24);
+  for (int i = 0; i < 24; ++i) bits[static_cast<std::size_t>(i)] = static_cast<std::uint8_t>(mib24[i] & 1);
+  coding::crc_append(bits, coding::CrcType::CRC16);
+  for (int i = 0; i < 16; ++i)
+    bits[static_cast<std::size_t>(24 + i)] ^= static_cast<std::uint8_t>((mask >> (15 - i)) & 1);
+
+  bvec d3;
+  coding::conv_encode(bits.data(), 40, d3);  // 120 bits
+  coding::lte_rate_match_conv(std::vector<std::int8_t>(d3.begin(), d3.end()), 1920, out1920);
+}
+
+bool lte_bch_decode(const float* llr1920, int n_ports, bvec& mib24) {
+  const std::uint16_t mask = lte_bch_crc_mask(n_ports);
+  std::vector<float> d3llr;
+  coding::lte_rate_recover_conv(llr1920, 1920, 40, d3llr);
+  bvec dec;
+  coding::conv_decode(d3llr.data(), 40, dec);
+
+  bvec payload(dec.begin(), dec.begin() + 40);
+  for (int i = 0; i < 16; ++i)
+    payload[static_cast<std::size_t>(24 + i)] ^= static_cast<std::uint8_t>((mask >> (15 - i)) & 1);
+  if (!coding::crc_check(payload, coding::CrcType::CRC16)) return false;
+  mib24.assign(payload.begin(), payload.begin() + 24);
+  return true;
+}
+
 void lte_pdcch_scramble(bvec& bits, int n_cell_id, int ns) {
   const std::uint32_t cinit =
       (static_cast<std::uint32_t>(ns / 2) * 512u + static_cast<std::uint32_t>(n_cell_id)) & ((1u << 31) - 1u);

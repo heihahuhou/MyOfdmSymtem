@@ -1867,6 +1867,46 @@ TEST(lte_pdcch_scrambling_involution) {
   CHECK(bits == orig);
 }
 
+TEST(lte_bch_matches_matlab) {
+  std::ifstream f("tools/data/lte_ref/lte_bch_ref.txt");
+  CHECK(f.good());
+  int cases = 0;
+  std::string head, mibStr, cwStr;
+  while (std::getline(f, head)) {
+    if (head.empty()) continue;
+    int ports = 0, n = 0;
+    std::sscanf(head.c_str(), "%d %d", &ports, &n);
+    if (!std::getline(f, mibStr)) break;
+    if (!std::getline(f, cwStr)) break;
+
+    bvec mib(24);
+    for (int i = 0; i < 24; ++i) mib[static_cast<std::size_t>(i)] = static_cast<std::uint8_t>(mibStr[static_cast<std::size_t>(i)] - '0');
+
+    bvec mine;
+    phy::lte::lte_bch_encode(mib.data(), ports, mine);
+    CHECK(static_cast<int>(mine.size()) == n);
+    int mism = 0;
+    for (int i = 0; i < n && i < static_cast<int>(mine.size()); ++i)
+      mism += (mine[static_cast<std::size_t>(i)] != static_cast<std::uint8_t>(cwStr[static_cast<std::size_t>(i)] - '0'));
+    if (mism) std::printf("    [lte_bch ports=%d] %d/%d differ\n", ports, mism, n);
+    CHECK(mism == 0);
+
+    // round trip
+    std::vector<float> llr(static_cast<std::size_t>(n));
+    for (int i = 0; i < n; ++i) llr[static_cast<std::size_t>(i)] = mine[static_cast<std::size_t>(i)] ? -1000.f : 1000.f;
+    bvec out;
+    CHECK(phy::lte::lte_bch_decode(llr.data(), ports, out));
+    CHECK(out == mib);
+    // wrong antenna-port hypothesis must be rejected by the masked CRC
+    if (ports != 2) {
+      bvec bad;
+      CHECK(!phy::lte::lte_bch_decode(llr.data(), 2, bad));
+    }
+    ++cases;
+  }
+  CHECK(cases >= 3);
+}
+
 int main() {
   std::printf("PHYSim unit tests\n-----------------\n");
   std::fflush(stdout);
