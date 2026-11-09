@@ -2,6 +2,25 @@
 
 所有对用户可见的变更都记录在此。版本号遵循 `主.次.修订`：里程碑完成升"次"位，同一里程碑内的修复升"修订"位。每个版本对应一个 git tag，便于回退。
 
+## [0.2.5] — 2024（Polar 译码器三处正确性修复 + SSB 全链路）
+
+### 新增
+- **SSB 全链路仿真**（`--sim ssb_full`）：BCH(MIB) → PBCH 加扰/QPSK → PSS+SSS+PBCH+DMRS 组装 240×4 SSB 网格 → CP-OFDM → 信道 → 小区搜索 → PBCH DM-RS 估计/均衡 → MIB 解码。
+- `nr::pbch_re_indices`（3GPP 精确的 432 数据 RE + 144 DMRS RE 映射）、`nr::ssb_build`、`nr::pbch_descramble_llr`。
+
+### 修复（Polar SC 译码器，合计约 15 dB 提升）
+1. **补上 g 函数**：SC 递归第二半原本只用自身 LLR，未结合已译出的前半与 `e1 = enc(u1)`，每层丢一半信息。
+2. **打孔位改为擦除**：puncturing 位置原本置 LLR=+∞（当作已知 0），正确应为 0（擦除）；否则 g 节点会把擦除放大成硬判决。
+3. **f 节点改用精确式** `2·atanh(tanh(x/2)·tanh(y/2))`：min-sum 的 `sign·min(|x|,|y|)` 在小 LLR 时高估约 20 倍。
+
+### 验证
+- 46 cases, 0 failed（新增 `ssb_pbch_baseband_chain` 基带隔离测试）。
+- **MIB 解码阈值从 ~+12 dB 降到 -3 dB Es/N0**；小区搜索 -8 dB 全对，SSB 小区搜索无回归。
+
+## [0.2.4] — 2024（构建健壮性）
+
+- `build.ps1` 把 g++ 的 stderr 重定向到文件，仅以退出码判定成败。此前 GCC 的 `-Warray-bounds` 误报会让 PowerShell 在 `$ErrorActionPreference='Stop'` 下中断构建。
+
 ## [0.2.3] — 2024（M3: PBCH / BCH）
 
 ### 新增
