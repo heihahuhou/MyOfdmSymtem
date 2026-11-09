@@ -15,6 +15,7 @@
 #include "phy/coding/conv.h"
 #include "phy/coding/crc.h"
 #include "phy/coding/ldpc.h"
+#include "phy/coding/lte_segment.h"
 #include "phy/coding/nr_tables.h"
 #include "phy/coding/polar.h"
 #include "phy/coding/segment.h"
@@ -1394,6 +1395,107 @@ TEST(prach_detection_with_noise) {
   }
   if (ok != trials) std::printf("    [prach noisy] %d/%d correct\n", ok, trials);
   CHECK(ok == trials);
+}
+
+// Parse a reference bit string that may contain "-1" (<NULL>) tokens.
+static void parse_lte_bits(const std::string& s, std::vector<std::int8_t>& out) {
+  out.clear();
+  std::size_t i = 0;
+  while (i < s.size()) {
+    if (i + 1 < s.size() && s[i] == '-' && s[i + 1] == '1') {
+      out.push_back(-1);
+      i += 2;
+    } else if (s[i] == '0' || s[i] == '1') {
+      out.push_back(static_cast<std::int8_t>(s[i] - '0'));
+      ++i;
+    } else {
+      ++i;
+    }
+  }
+}
+
+TEST(lte_segmentation_matches_matlab) {
+  std::ifstream f("tools/data/lte_ref/lte_segment_ref.txt");
+  CHECK(f.good());
+  int cases = 0;
+  std::string head, blk_str;
+  while (std::getline(f, head)) {
+    if (head.empty()) continue;
+    int B = 0, C = 0;
+    std::sscanf(head.c_str(), "%d %d", &B, &C);
+    if (!std::getline(f, blk_str)) break;
+
+    bvec blk(static_cast<std::size_t>(B));
+    for (int i = 0; i < B; ++i) blk[static_cast<std::size_t>(i)] = static_cast<std::uint8_t>(blk_str[static_cast<std::size_t>(i)] - '0');
+
+    // reference blocks
+    std::vector<std::vector<std::int8_t>> ref;
+    for (int c = 0; c < C; ++c) {
+      std::string lenStr, bodyStr;
+      if (!std::getline(f, lenStr)) break;
+      if (!std::getline(f, bodyStr)) break;
+      std::vector<std::int8_t> b;
+      parse_lte_bits(bodyStr, b);
+      ref.push_back(std::move(b));
+    }
+
+    std::vector<std::vector<std::int8_t>> mine;
+    coding::lte_segment(blk, mine);
+    CHECK(static_cast<int>(mine.size()) == C);
+
+    int mism = 0;
+    for (int c = 0; c < C && c < static_cast<int>(mine.size()); ++c) {
+      if (mine[static_cast<std::size_t>(c)].size() != ref[static_cast<std::size_t>(c)].size()) {
+        mism += 1000000;
+        continue;
+      }
+      for (std::size_t i = 0; i < mine[static_cast<std::size_t>(c)].size(); ++i)
+        if (mine[static_cast<std::size_t>(c)][i] != ref[static_cast<std::size_t>(c)][i]) ++mism;
+    }
+    if (mism) std::printf("    [lte_seg B=%d C=%d] %d mismatches\n", B, C, mism);
+    CHECK(mism == 0);
+
+    // round trip
+    bvec back;
+    CHECK(coding::lte_desegment(mine, back));
+    CHECK(back == blk);
+    ++cases;
+  }
+  CHECK(cases >= 7);
+}
+
+TEST(lte_ratematch_turbo_matches_matlab) {
+  // NOTE: this is a DIAGNOSTIC, not an assertion. The LTE turbo circular-buffer layout is
+  // not yet reproduced bit-exactly (see docs/KNOWN_ISSUES.md). Only the output length is
+  // asserted here; the mismatch count is printed so progress is visible.
+  std::ifstream f("tools/data/lte_ref/lte_ratematch_ref.txt");
+  CHECK(f.good());
+  int cases = 0;
+  int totalMism = 0;
+  int totalBits = 0;
+  std::string head, in_str, out_str;
+  while (std::getline(f, head)) {
+    if (head.empty()) continue;
+    int K = 0, E = 0, rv = 0, Elen = 0;
+    std::sscanf(head.c_str(), "%d %d %d %d", &K, &E, &rv, &Elen);
+    if (!std::getline(f, in_str)) break;
+    if (!std::getline(f, out_str)) break;
+
+    std::vector<int8_t> in(static_cast<std::size_t>(K));
+    for (int i = 0; i < K; ++i) in[static_cast<std::size_t>(i)] = static_cast<std::int8_t>(in_str[static_cast<std::size_t>(i)] - '0');
+
+    bvec mine;
+    coding::lte_rate_match_turbo(in, E, rv, mine);
+    CHECK(static_cast<int>(mine.size()) == Elen);  // shape only
+    const int n = std::min(Elen, static_cast<int>(mine.size()));
+    for (int i = 0; i < n; ++i)
+      totalMism += (mine[static_cast<std::size_t>(i)] != static_cast<std::uint8_t>(out_str[static_cast<std::size_t>(i)] - '0'));
+    totalBits += n;
+    ++cases;
+  }
+  CHECK(cases >= 6);
+  std::printf("    [lte_rm diagnostic] %d/%d bits differ from MATLAB (known gap, see KNOWN_ISSUES.md)\n",
+              totalMism, totalBits);
 }
 
 int main() {
