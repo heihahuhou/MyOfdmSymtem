@@ -47,19 +47,35 @@ if ($All -or $Tests) { $tools += @{ name = 'phy_tests'; src = (Join-Path $root '
 $objFiles = @()
 $sw = [System.Diagnostics.Stopwatch]::StartNew()
 $compiled = 0
+$errFile = Join-Path $bin 'gcc_stderr.txt'
+
+# Robust native invocation: redirect stderr to a file (PowerShell's 2>&1 turns native
+# stderr into ErrorRecords which, under $ErrorActionPreference='Stop', abort the build even
+# for benign warnings such as GCC -Warray-bounds false positives).
+function Invoke-Gxx {
+  param([string[]]$GxxArgs)
+  if (Test-Path $errFile) { Remove-Item $errFile -Force }
+  $msg = & g++ @GxxArgs 2> $errFile
+  $code = $LASTEXITCODE
+  $warn = ''
+  if (Test-Path $errFile) { $warn = (Get-Content $errFile -Raw) }
+  if ($msg) { $warn = "$warn`n$($msg -join "`n")" }
+  return @{ code = $code; text = $warn }
+}
+
 foreach ($src in $libSrcs) {
   $rel = $src.Substring($root.Length).TrimStart('\', '/')
   $objName = ($rel -replace '[\\/]', '_') -replace '\.cpp$', '.o'
   $obj = Join-Path $objCache $objName
   $objFiles += $obj
   if ((Test-Path $obj) -and ((Get-Item $obj).LastWriteTime -gt (Get-Item $src).LastWriteTime)) { continue }
-  $out = & g++ @cxxflags -c $src -o $obj 2>&1
-  if ($LASTEXITCODE -ne 0) {
+  $r = Invoke-Gxx ($cxxflags + @('-c', $src, '-o', $obj))
+  if ($r.code -ne 0) {
     Write-Host ("COMPILE FAILED: {0}" -f $src) -ForegroundColor Red
-    Write-Host ($out -join "`n") -ForegroundColor Red
+    Write-Host $r.text -ForegroundColor Red
     throw "library source compilation failed"
   }
-  if ($out) { Write-Host ($out -join "`n") -ForegroundColor Yellow }
+  if ($r.text) { Write-Host $r.text -ForegroundColor Yellow }
   ++$compiled
 }
 Write-Host ("lib: {0} sources, {1} rebuilt, {2:N1}s" -f $libSrcs.Count, $compiled, $sw.Elapsed.TotalSeconds)
@@ -67,13 +83,13 @@ Write-Host ("lib: {0} sources, {1} rebuilt, {2:N1}s" -f $libSrcs.Count, $compile
 foreach ($t in $tools) {
   $exe = Join-Path $bin ($t.name + '.exe')
   $linkArgs = @() + $cxxflags + @($t.src) + $objFiles + @('-o', $exe) + $ldflags
-  $out = & g++ @linkArgs 2>&1
-  if ($LASTEXITCODE -ne 0) {
+  $r = Invoke-Gxx $linkArgs
+  if ($r.code -ne 0) {
     Write-Host ("LINK FAILED: {0}" -f $t.name) -ForegroundColor Red
-    Write-Host ($out -join "`n") -ForegroundColor Red
+    Write-Host $r.text -ForegroundColor Red
     throw "link failed: $($t.name)"
   }
-  if ($out) { Write-Host ($out -join "`n") -ForegroundColor Yellow }
+  if ($r.text) { Write-Host $r.text -ForegroundColor Yellow }
   Write-Host ("built {0}" -f $exe) -ForegroundColor Green
 }
 
