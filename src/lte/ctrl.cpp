@@ -101,6 +101,33 @@ bool lte_bch_decode(const float* llr1920, int n_ports, bvec& mib24) {
   return true;
 }
 
+void lte_phich(int n_group, int n_seq, int hi, int n_cell_id, int ns, cvec& symbols) {
+  if (n_group != 0) throw std::runtime_error("lte_phich: only PHICH group 0 is implemented");
+  if (n_seq < 0 || n_seq > 3) throw std::runtime_error("lte_phich: n_seq must be 0..3");
+
+  // TS 36.211 6.9.3 orthogonal sequences (length 4, normal CP), indexed by n_orth
+  static const int kW[4][4] = {{1, 1, 1, 1}, {1, -1, 1, -1}, {1, 1, -1, -1}, {1, -1, -1, 1}};
+  const int nOrth = n_seq % 4;
+
+  // 3 repetitions of the HI bit, then scrambling (36.211 6.9.1)
+  const std::uint32_t cinit =
+      ((static_cast<std::uint32_t>(ns / 2) + 1u) * (2u * static_cast<std::uint32_t>(n_cell_id) + 1u) * 512u +
+       static_cast<std::uint32_t>(n_cell_id)) &
+      ((1u << 31) - 1u);
+  nr::GoldSequence g(cinit);
+  std::uint8_t c[12];
+  g.generate(c, 12);
+
+  const double k = 1.0 / std::sqrt(2.0);
+  symbols.resize(12);
+  for (int i = 0; i < 12; ++i) {
+    const int bit = (hi & 1) ^ c[i];
+    const int sign = (1 - 2 * bit) * kW[nOrth][i % 4];
+    const float v = static_cast<float>(sign * k);
+    symbols[static_cast<std::size_t>(i)] = cf(v, v);  // BPSK: (1+j)/sqrt(2) scaled by sign
+  }
+}
+
 void lte_pdcch_scramble(bvec& bits, int n_cell_id, int ns) {
   const std::uint32_t cinit =
       (static_cast<std::uint32_t>(ns / 2) * 512u + static_cast<std::uint32_t>(n_cell_id)) & ((1u << 31) - 1u);
