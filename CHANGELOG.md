@@ -2,6 +2,39 @@
 
 所有对用户可见的变更都记录在此。版本号遵循 `主.次.修订`：里程碑完成升"次"位，同一里程碑内的修复升"修订"位。每个版本对应一个 git tag，便于回退。
 
+## [0.4.10] — 2024（M4: LTE group hopping 缺口解决）
+
+### 修复
+- **group hopping 的 c_init 用错**：应为 `c_init = floor(N_ID/30)`，我误用了序列跳变/循环移位跳变的 `floor(N_ID/30)·2^5 + f_ss`。
+- 三个跳变各有不同 c_init 与比特索引，此前把 `n_PRS` 的 `8·N_symb·n_s` 步进误套到了 group hopping 上。
+
+| 跳变 | c_init | 比特索引 |
+|---|---|---|
+| group hopping `f_gh` | `floor(N_ID/30)` | `8·n_s` |
+| sequence hopping `v` | `floor(N_ID/30)·2^5 + f_ss` | `n_s` |
+| cyclic shift `n_PRS` | `floor(N_ID/30)·2^5 + f_ss` | `8·N_symb·n_s`（= 56·n_s） |
+
+### 验证
+- **`lte_pusch_dmrs` 对全部 6 组参考配置 0 失配**（Hopping=Off/Group/Sequence，N_RB=6/15/25），对比 `ltePUSCHDRS`。
+- 74 cases, 0 failed；PUSCH BLER 回归无变化（2dB 0.40 → 5dB 起 0）。
+
+## [0.4.9] — 2024（M4: group hopping 范围缩小）
+
+- 建出 `f_gh(floor(N_ID/30))` 完整 17 项表，确认 `f_gh` 与 `f_ss` 无关，排除规范字面公式。此阶段的排查结论在 0.4.10 中被彻底解决。
+
+## [0.4.8] — 2024（M4: LTE 上行 n_PRS 循环移位跳变解决）
+
+### 修复
+- 用 90 个小区 ID 的 `info.NCS` 反查，发现 `c_init = floor(N_ID/30)·2^5 + f_ss` 正确、slot 0 全对；slot 1 的比特偏移为 **56**（= `8·N_symb·n_s`，N_symb=7），而非字面的 `8·n_s`。subframe=1（绝对时隙 2/3）验证得 112/168，共 **120 组**全部命中。
+- `n1_DMRS` 须查 Table 5.5.2.1.1-1（`0,2,3,4,6,8,9,10`），不能直接用 CyclicShift 字段。
+
+### 验证
+- 6 组参考配置中 5 组 0 失配（当时 group hopping 尚未解决）。
+
+## [0.4.7] — 2024（M4: PHICH 缺口范围缩小）
+
+- 发现 group 1 输出恒定 `(-1-j)/√2`、不随 n_seq/hi 变化，据此**纠正了此前"组 1 公式错"的判断**：真实原因是 `ltePHICH(ENB, HISET)` 返回整个控制区全部 PHICH 资源的合并符号，单行 HISET 的其余资源停在默认值。正确用法需配合 `ltePHICHInfo` 取布局后切片。
+
 ## [0.4.6] — 2024（M4: PBCH 资源映射缺口解决）
 
 ### 修复
