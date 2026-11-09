@@ -34,6 +34,10 @@ void GoldSequence::generate(std::uint8_t* out, std::size_t n) {
   for (std::size_t i = 0; i < n; ++i) out[i] = next();
 }
 
+void GoldSequence::advance(std::size_t n) {
+  for (std::size_t i = 0; i < n; ++i) next();
+}
+
 void nr_scramble(bvec& bits, std::uint32_t c_init) {
   GoldSequence seq(c_init);
   for (auto& b : bits) b ^= seq.next();

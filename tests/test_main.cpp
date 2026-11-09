@@ -24,6 +24,7 @@
 #include "phy/nr/dmrs.h"
 #include "phy/nr/modulation.h"
 #include "phy/nr/ofdm.h"
+#include "phy/nr/pbch.h"
 #include "phy/nr/sequence.h"
 #include "phy/nr/ssb.h"
 #include "phy/nr/ssb_tables.h"
@@ -1004,6 +1005,87 @@ TEST(ssb_cell_search_awgn) {
     }
     const nr::CellIdResult r = nr::ssb_detect_cell_id(pss_rx, sss_rx);
     CHECK(r.ncellid == ncellid_true);
+  }
+}
+
+TEST(bch_encode_decode_roundtrip) {
+  rnd::Rng rng(555);
+  for (int trial = 0; trial < 4; ++trial) {
+    const int ncellid = (trial * 331 + 7) % 1008;
+    const int Lssb = (trial % 2) ? 64 : 8;
+    const int idx_offset = (trial % 2) ? ((trial * 17) % 64) : ((trial * 7) % 32);
+    const int sfn = 100 + trial * 13;
+    const int hrf = trial % 2;
+
+    bvec mib(24);
+    rng.random_bits(mib, 24);
+    bvec coded;
+    nr::bch_encode(mib.data(), sfn, hrf, Lssb, idx_offset, ncellid, coded);
+    CHECK(static_cast<int>(coded.size()) == 864);
+
+    // perfect LLRs -> exact polar decode
+    std::vector<float> llr(864);
+    for (int i = 0; i < 864; ++i) llr[static_cast<std::size_t>(i)] = coded[static_cast<std::size_t>(i)] ? -1000.f : 1000.f;
+    bvec aBar, mib_out;
+    const bool ok = nr::bch_decode(llr.data(), Lssb, ncellid, aBar, mib_out);
+    CHECK(ok);
+    CHECK(mib_out == mib);
+    CHECK(static_cast<int>(aBar.size()) == 32);
+  }
+}
+
+TEST(pbch_dmrs_and_scrambling) {
+  cvec dmrs;
+  nr::pbch_dmrs(321, 2, dmrs);
+  CHECK(dmrs.size() == 144);
+  double max_dev = 0;
+  for (const auto& v : dmrs) max_dev = std::max(max_dev, std::fabs(double(std::abs(v)) - 1.0));
+  CHECK(max_dev < 1e-5);
+
+  // scrambling is an involution
+  rnd::Rng rng(9);
+  bvec bits;
+  rng.random_bits(bits, 864);
+  const bvec orig = bits;
+  nr::pbch_scramble(bits, 321, 3);
+  CHECK(bits != orig);
+  nr::pbch_scramble(bits, 321, 3);
+  CHECK(bits == orig);
+
+  // DMRS depends on ibar_ssb
+  cvec a, b;
+  nr::pbch_dmrs(321, 0, a);
+  nr::pbch_dmrs(321, 1, b);
+  CHECK(a != b);
+}
+
+TEST(bch_payload_matches_matlab_reference) {
+  const char* files[] = {"bch_nid321_L8_k18_h1_s10.txt", "bch_nid0_L4_k0_h0_s0.txt",
+                         "bch_nid1007_L64_k13_h1_s2047.txt", "bch_nid500_L8_k31_h0_s1023.txt"};
+  for (const char* fname : files) {
+    const std::string path = std::string("tools/data/bch_ref/") + fname;
+    std::ifstream f(path);
+    CHECK(f.good());
+    int nid = 0, Lssb = 0, idxoff = 0, hrf = 0, sfn = 0;
+    std::string line, mib_str, a_str;
+    std::getline(f, line);
+    std::sscanf(line.c_str(), "%d %d %d %d %d", &nid, &Lssb, &idxoff, &hrf, &sfn);
+    std::getline(f, mib_str);
+    std::getline(f, a_str);
+    CHECK(static_cast<int>(mib_str.size()) == 24);
+    CHECK(static_cast<int>(a_str.size()) == 32);
+
+    bvec mib(24), ref(32);
+    for (int i = 0; i < 24; ++i) mib[static_cast<std::size_t>(i)] = static_cast<std::uint8_t>(mib_str[static_cast<std::size_t>(i)] - '0');
+    for (int i = 0; i < 32; ++i) ref[static_cast<std::size_t>(i)] = static_cast<std::uint8_t>(a_str[static_cast<std::size_t>(i)] - '0');
+
+    bvec a;
+    nr::bch_build_payload(mib.data(), sfn, hrf, Lssb, idxoff, nid, a);
+    CHECK(a.size() == 32);
+    int mism = 0;
+    for (int i = 0; i < 32; ++i) mism += (a[static_cast<std::size_t>(i)] != ref[static_cast<std::size_t>(i)]);
+    if (mism) std::printf("    [%s] %d/32 payload bits mismatch\n", fname, mism);
+    CHECK(mism == 0);
   }
 }
 

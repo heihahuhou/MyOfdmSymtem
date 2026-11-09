@@ -58,7 +58,8 @@
 - ✅ **HARQ 增量冗余软合并**：多 RV + LLR 累积 + 早期终止。
 - ✅ **PUSCH**（DFT-s-OFDM transform precoding：QAM→DFT→子载波，接收 IDFT 后软解调；全子载波 DMRS）。
 - ✅ **PSS/SSS + SSB 小区搜索**：127 长序列、SSB 网格映射、相关检测 (N_ID1,N_ID2)，检测失败率曲线（AWGN/EPA）。
-- ⏳ **PBCH**（BCH 传输块 → CRC11 → Polar → 加扰 → QPSK → 240 RE + PBCH DMRS，含 MIB 解码）。
+- ✅ **PBCH / BCH**：BCH 32bit payload（MIB+SFN+HRF+SSB idx）→ 交织 → 加扰 → CRC24C → Polar(56,E=864) → 速率匹配；接收端 Polar SC 译码 + CRC 校验 + 去交织 → MIB。PBCH 加扰 + PBCH DM-RS（144 QPSK）。payload 与 MATLAB 逐比特对齐。
+- ⏳ **SSB 全链路仿真**（PSS+SSS+PBCH 合并入 SSB 网格 + MIB 解码 + 检测成功率曲线）。
 - ⏳ **PDCCH**（DCI 编码、CCE/REG 交织、聚合等级、盲检）、**PUCCH**（format 0/1/2/3/4）。
 - ⏳ **PRACH**（ZC 前导生成 + 检测 + TA 估计）。
 

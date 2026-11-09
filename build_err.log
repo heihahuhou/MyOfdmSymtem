@@ -1,0 +1,14 @@
+﻿lib: 20 sources, 0 rebuilt, 0.0s
+powershell : g++.exe : In file included from D:/msys64/ucrt64/include/c++/14.2.0/bits/stl_iterator.h:78,
+At line:1 char:170
++ ... DM_System'; powershell -NoProfile -ExecutionPolicy Bypass -File .\bui ...
++                 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : NotSpecified: (g++.exe : In fi..._iterator.h:78,:String) [], RemoteException
+    + FullyQualifiedErrorId : NativeCommandError
+ 
+At F:\13-DSH-workspace\02_OFDM_System\build.ps1:70 char:10
++   $out = & g++ @linkArgs 2>&1
++          ~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : NotSpecified: (In file include..._iterator.h:78,:String) [], RemoteException
+    + FullyQualifiedErrorId : NativeCommandError
+ 

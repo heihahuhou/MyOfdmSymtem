@@ -1,0 +1,37 @@
+In file included from D:/msys64/ucrt64/include/c++/14.2.0/bits/stl_iterator.h:78,
+                 from D:/msys64/ucrt64/include/c++/14.2.0/bits/stl_algobase.h:67,
+                 from D:/msys64/ucrt64/include/c++/14.2.0/bits/specfun.h:43,
+                 from D:/msys64/ucrt64/include/c++/14.2.0/cmath:3898,
+                 from tests\test_main.cpp:4:
+In function 'constexpr void std::_Construct(_Tp*, _Args&& ...) [with _Tp = unsigned char; _Args = {}]',
+    inlined from 'static constexpr _ForwardIterator std::__uninitialized_default_n_1<true>::__uninit_default_n(_ForwardIterator, _Size) [with _ForwardIterator = unsigned char*; _Size = long long unsigned int]' at D:/msys64/ucrt64/include/c++/14.2.0/bits/stl_uninitialized.h:666:23,
+    inlined from 'static constexpr _ForwardIterator std::__uninitialized_default_n_1<true>::__uninit_default_n(_ForwardIterator, _Size) [with _ForwardIterator = unsigned char*; _Size = long long unsigned int]' at D:/msys64/ucrt64/include/c++/14.2.0/bits/stl_uninitialized.h:660:9,
+    inlined from 'constexpr _ForwardIterator std::__uninitialized_default_n(_ForwardIterator, _Size) [with _ForwardIterator = unsigned char*; _Size = long long unsigned int]' at D:/msys64/ucrt64/include/c++/14.2.0/bits/stl_uninitialized.h:712:20,
+    inlined from 'constexpr _ForwardIterator std::__uninitialized_default_n_a(_ForwardIterator, _Size, allocator<_Tp>&) [with _ForwardIterator = unsigned char*; _Size = long long unsigned int; _Tp = unsigned char]' at D:/msys64/ucrt64/include/c++/14.2.0/bits/stl_uninitialized.h:779:44,
+    inlined from 'constexpr void std::vector<_Tp, _Alloc>::_M_default_append(size_type) [with _Tp = unsigned char; _Alloc = std::allocator<unsigned char>]' at D:/msys64/ucrt64/include/c++/14.2.0/bits/vector.tcc:821:35,
+    inlined from 'constexpr void std::vector<_Tp, _Alloc>::resize(size_type) [with _Tp = unsigned char; _Alloc = std::allocator<unsigned char>]' at D:/msys64/ucrt64/include/c++/14.2.0/bits/stl_vector.h:1016:21,
+    inlined from 'void phy::rnd::Rng::random_bits(phy::bvec&, std::size_t)' at include/phy/common/random.h:23:15,
+    inlined from 'void pbch_dmrs_and_scrambling()' at tests\test_main.cpp:1048:18:
+D:/msys64/ucrt64/include/c++/14.2.0/bits/stl_construct.h:119:7: warning: array subscript 864 is outside array bounds of 'unsigned char [864]' [-Warray-bounds=]
+  119 |       ::new((void*)__p) _Tp(std::forward<_Args>(__args)...);
+      |       ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+In file included from D:/msys64/ucrt64/include/c++/14.2.0/x86_64-w64-mingw32/bits/c++allocator.h:33,
+                 from D:/msys64/ucrt64/include/c++/14.2.0/bits/allocator.h:46,
+                 from D:/msys64/ucrt64/include/c++/14.2.0/string:43,
+                 from D:/msys64/ucrt64/include/c++/14.2.0/bits/locale_classes.h:40,
+                 from D:/msys64/ucrt64/include/c++/14.2.0/bits/ios_base.h:41,
+                 from D:/msys64/ucrt64/include/c++/14.2.0/ios:44,
+                 from D:/msys64/ucrt64/include/c++/14.2.0/istream:40,
+                 from D:/msys64/ucrt64/include/c++/14.2.0/fstream:40,
+                 from tests\test_main.cpp:6:
+In member function '_Tp* std::__new_allocator<_Tp>::allocate(size_type, const void*) [with _Tp = unsigned char]',
+    inlined from 'constexpr _Tp* std::allocator< <template-parameter-1-1> >::allocate(std::size_t) [with _Tp = unsigned char]' at D:/msys64/ucrt64/include/c++/14.2.0/bits/allocator.h:196:40,
+    inlined from 'static constexpr _Tp* std::allocator_traits<std::allocator<_CharT> >::allocate(allocator_type&, size_type) [with _Tp = unsigned char]' at D:/msys64/ucrt64/include/c++/14.2.0/bits/alloc_traits.h:478:28,
+    inlined from 'constexpr std::_Vector_base<_Tp, _Alloc>::pointer std::_Vector_base<_Tp, _Alloc>::_M_allocate(std::size_t) [with _Tp = unsigned char; _Alloc = std::allocator<unsigned char>]' at D:/msys64/ucrt64/include/c++/14.2.0/bits/stl_vector.h:380:33,
+    inlined from 'constexpr void std::_Vector_base<_Tp, _Alloc>::_M_create_storage(std::size_t) [with _Tp = unsigned char; _Alloc = std::allocator<unsigned char>]' at D:/msys64/ucrt64/include/c++/14.2.0/bits/stl_vector.h:398:44,
+    inlined from 'constexpr std::_Vector_base<_Tp, _Alloc>::_Vector_base(std::size_t, const allocator_type&) [with _Tp = unsigned char; _Alloc = std::allocator<unsigned char>]' at D:/msys64/ucrt64/include/c++/14.2.0/bits/stl_vector.h:334:26,
+    inlined from 'constexpr std::vector<_Tp, _Alloc>::vector(size_type, const allocator_type&) [with _Tp = unsigned char; _Alloc = std::allocator<unsigned char>]' at D:/msys64/ucrt64/include/c++/14.2.0/bits/stl_vector.h:557:47,
+    inlined from 'void pbch_dmrs_and_scrambling()' at tests\test_main.cpp:1047:16:
+D:/msys64/ucrt64/include/c++/14.2.0/bits/new_allocator.h:151:55: note: at offset 864 into object of size 864 allocated by 'operator new'
+  151 |         return static_cast<_Tp*>(_GLIBCXX_OPERATOR_NEW(__n * sizeof(_Tp)));
+      |                                                       ^

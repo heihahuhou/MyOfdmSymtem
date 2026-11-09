@@ -2,6 +2,19 @@
 
 所有对用户可见的变更都记录在此。版本号遵循 `主.次.修订`：里程碑完成升"次"位，同一里程碑内的修复升"修订"位。每个版本对应一个 git tag，便于回退。
 
+## [0.2.3] — 2024（M3: PBCH / BCH）
+
+### 新增
+- **BCH 处理链**（38.212 7.1）：24bit MIB → 32bit payload（SFN 4bit / HRF / SSB 索引）→ Table 7.1.1-1 交织 → 加扰（PBCH PRBS，v 由 SFN LSB 携带）→ CRC24C → Polar(56, E=864) → 速率匹配。
+- **BCH 解码**：Polar SC → CRC24C 校验 → 去加扰（v 从非加扰位读取）→ 去交织 → MIB。
+- **PBCH 加扰**（38.211 7.3.3.1）与 **PBCH DM-RS**（38.211 7.4.1.4.1，144 个 QPSK，cinit 含 ibar_SSB）。
+- `GoldSequence::advance` 支持子序列提取。
+
+### 验证
+- 45 cases, 0 failed。
+- **BCH payload 与 MATLAB 逐比特对齐**（`tools/gen_bch_ref.m` 生成 4 组参考，含 L=4/8/64、不同 SFN/HRF/idx）。
+- BCH 编→Polar 完美 LLR→译 回环，MIB 还原且 CRC24C 通过。
+
 ## [0.2.2] — 2024（M3: PSS/SSS + SSB 小区搜索）
 
 ### 新增

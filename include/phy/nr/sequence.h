@@ -17,6 +17,7 @@ class GoldSequence {
   void reset(std::uint32_t c_init);
   std::uint8_t next();  // single output bit c(n)
   void generate(std::uint8_t* out, std::size_t n);
+  void advance(std::size_t n);  // skip n output bits (subsequence extraction)
 
  private:
   static constexpr std::uint32_t kMask31 = (1u << 31) - 1u;
