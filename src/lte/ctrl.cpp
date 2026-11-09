@@ -101,6 +101,41 @@ bool lte_bch_decode(const float* llr1920, int n_ports, bvec& mib24) {
   return true;
 }
 
+void lte_pbch_indices(int n_rb, int n_cell_id, bool extended_cp, std::vector<int>& re,
+                      std::vector<int>& ks, std::vector<int>& ls) {
+  const int n_sc = 12 * n_rb;
+  const int centre = n_sc / 2;
+  const int half = 36;  // 72 subcarriers = 6 RB
+  const int vShift = n_cell_id % 6;
+
+  // PBCH symbols within the subframe (slot 1 of subframe 0)
+  std::vector<int> pbchSym;
+  if (extended_cp) pbchSym = {6, 7, 8, 9};
+  else pbchSym = {7, 8, 9, 10};
+
+  // CRS-bearing symbols for 4 antenna ports (ports 0/1: l = 0,4 per slot; ports 2/3: l = 1)
+  const int slotSyms = extended_cp ? 6 : 7;
+  const std::vector<int> crsInSlot = extended_cp ? std::vector<int>{0, 1, 3, 4} : std::vector<int>{0, 1, 4};
+
+  re.clear(); ks.clear(); ls.clear();
+  for (int l : pbchSym) {
+    const int lInSlot = l % slotSyms;
+    bool hasCrs = false;
+    for (int c : crsInSlot)
+      if (c == lInSlot) hasCrs = true;
+
+    for (int k = centre - half; k < centre + half; ++k) {
+      if (k < 0 || k >= n_sc) continue;
+      // In a 4-port CRS symbol the excluded subcarriers are k = 6m+v and 6m+v+3, i.e. every
+      // third subcarrier starting at v.
+      if (hasCrs && ((k - vShift) % 3 == 0)) continue;
+      re.push_back(l * n_sc + k);
+      ks.push_back(k);
+      ls.push_back(l);
+    }
+  }
+}
+
 void lte_phich(int n_group, int n_seq, int hi, int n_cell_id, int ns, cvec& symbols) {
   if (n_group != 0) throw std::runtime_error("lte_phich: only PHICH group 0 is implemented");
   if (n_seq < 0 || n_seq > 3) throw std::runtime_error("lte_phich: n_seq must be 0..3");

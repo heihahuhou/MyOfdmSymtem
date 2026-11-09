@@ -1945,6 +1945,47 @@ TEST(lte_phich_group0_matches_matlab) {
   CHECK(cases >= 6);
 }
 
+TEST(lte_pbch_indices_matches_matlab) {
+  std::ifstream f("tools/data/lte_ref/lte_pbch_ref.txt");
+  CHECK(f.good());
+  int cases = 0;
+  std::string head, kStr, lStr;
+  while (std::getline(f, head)) {
+    if (head.empty()) continue;
+    int nrb = 0, nid = 0, ports = 0, n = 0;
+    std::sscanf(head.c_str(), "%d %d %d %d", &nrb, &nid, &ports, &n);
+    if (!std::getline(f, kStr)) break;
+    if (!std::getline(f, lStr)) break;
+
+    std::vector<int> refK, refL;
+    auto parse = [](const std::string& s, std::vector<int>& o) {
+      std::istringstream iss(s);
+      int v;
+      while (iss >> v) o.push_back(v);
+    };
+    parse(kStr, refK);
+    parse(lStr, refL);
+
+    std::vector<int> re, ks, ls;
+    phy::lte::lte_pbch_indices(nrb, nid, false, re, ks, ls);
+    // ltePBCHIndices returns NRE x CellRefP, i.e. one column (NRE = 240) per antenna port;
+    // the RE positions are port-independent so the first column is the reference.
+    const int nPerPort = 240;
+    CHECK(static_cast<int>(ks.size()) == nPerPort);
+    CHECK(n == ports * nPerPort);
+
+    int mism = 0;
+    for (int i = 0; i < nPerPort && i < static_cast<int>(ks.size()); ++i) {
+      if (ks[static_cast<std::size_t>(i)] != refK[static_cast<std::size_t>(i)]) ++mism;
+      if (ls[static_cast<std::size_t>(i)] != refL[static_cast<std::size_t>(i)]) ++mism;
+    }
+    if (mism) std::printf("    [lte_pbch nrb=%d nid=%d ports=%d] %d mismatches\n", nrb, nid, ports, mism);
+    CHECK(mism == 0);
+    ++cases;
+  }
+  CHECK(cases >= 4);
+}
+
 int main() {
   std::printf("PHYSim unit tests\n-----------------\n");
   std::fflush(stdout);

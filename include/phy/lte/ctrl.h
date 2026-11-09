@@ -47,4 +47,13 @@ std::uint16_t lte_bch_crc_mask(int n_ports);
 // docs/KNOWN_ISSUES.md). Throws for n_group != 0 rather than returning a wrong sequence.
 void lte_phich(int n_group, int n_seq, int hi, int n_cell_id, int ns, cvec& symbols);
 
+// PBCH resource elements (TS 36.211 6.6.4): the 240 REs of the centre 72 subcarriers in the
+// 4 PBCH symbols (l = 7..10, normal CP), excluding every possible CRS position (the UE does
+// not yet know the antenna-port count, so all 4 ports' CRS are avoided). `re` holds linear
+// indices (l*n_sc + k); `ks`/`ls` give the same positions unpacked. 240 REs x 2 bits = the
+// 480 transmitted bits (the 1920-bit codeword is 16 repetitions of the 120 coded bits, so
+// any 4 repetitions are equivalent).
+void lte_pbch_indices(int n_rb, int n_cell_id, bool extended_cp, std::vector<int>& re,
+                      std::vector<int>& ks, std::vector<int>& ls);
+
 }  // namespace phy::lte
