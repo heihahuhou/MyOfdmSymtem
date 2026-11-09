@@ -2,6 +2,22 @@
 
 所有对用户可见的变更都记录在此。版本号遵循 `主.次.修订`：里程碑完成升"次"位，同一里程碑内的修复升"修订"位。每个版本对应一个 git tag，便于回退。
 
+## [0.4.2] — 2024（M4: LTE PDCCH / DCI + PCFICH）
+
+### 新增
+- **DCI 处理**（`lte_dci_encode` / `lte_dci_decode`，36.212 5.3.3）：CRC16 + RNTI 掩码（MSB 优先）→ 咬尾卷积码（rate 1/3）→ 速率匹配到 `72·2^PDCCHFormat`。
+- **PDCCH 加扰**（36.211 6.8.5）：`c_init = ⌊n_s/2⌋·2^9 + N_ID`。
+- **PCFICH**（36.212 5.3.4 + 36.211 6.7）：CFI(1..3) → 32 bit 码字 → 加扰 → QPSK，16 个符号。
+
+### 修复
+- **PCFICH 加扰初始化与 PDCCH 不同**：应为 `c_init = (⌊n_s/2⌋+1)·(2·N_ID+1)·2^9 + N_ID`，我最初直接复用了 PDCCH 的公式。CFI 码字表是对的（`cwMism=0`），只有符号全错——又是"结构性正确、常量化错误"的一类。
+
+### 验证
+- **DCI 编码与 `lteDCIEncode` 逐比特一致**：5 组（K=12/20/27/43/55，RNTI=0/1/4660/12345/65535，OUTLEN=72/144/288/576）。
+- **PCFICH 与 `ltePCFICH` 一致**：CFI=1/2/3 的 32 bit 码字与 16 个 QPSK 符号全对。
+- DCI 编解码回环：正确 RNTI 还原、错误 RNTI 必被掩码 CRC 拒绝。
+- 71 cases, 0 failed。
+
 ## [0.4.1] — 2024（M4: LTE 上行 SC-FDMA + PUSCH）
 
 ### 新增

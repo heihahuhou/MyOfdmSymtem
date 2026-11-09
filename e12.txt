@@ -1,0 +1,13 @@
+src\lte\ctrl.cpp: In function 'bool phy::lte::lte_dci_decode(const float*, int, int, int, phy::bvec&)':
+src\lte\ctrl.cpp:58:41: error: invalid conversion from 'float*' to 'int' [-fpermissive]
+   58 |   coding::conv_decode(l0.data(), l1.data(), l2.data(), Ktot, dec);
+      |                                  ~~~~~~~^~
+      |                                         |
+      |                                         float*
+src\lte\ctrl.cpp:58:52: error: invalid initialization of non-const reference of type 'phy::bvec&' {aka 'std::vector<unsigned char>&'} from an rvalue of type 'float*'
+   58 |   coding::conv_decode(l0.data(), l1.data(), l2.data(), Ktot, dec);
+      |                                             ~~~~~~~^~
+In file included from src\lte\ctrl.cpp:7:
+include/phy/coding/conv.h:19:52: note: in passing argument 3 of 'void phy::coding::conv_decode(const float*, int, phy::bvec&)'
+   19 | void conv_decode(const float* llr_in, int K, bvec& out);
+      |                                              ~~~~~~^~~

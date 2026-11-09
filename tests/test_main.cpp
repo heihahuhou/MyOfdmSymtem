@@ -26,6 +26,7 @@
 #include "phy/nr/modulation.h"
 #include "phy/nr/ofdm.h"
 #include "phy/lte/ofdm.h"
+#include "phy/lte/ctrl.h"
 #include "phy/lte/pdsch.h"
 #include "phy/lte/ul.h"
 #include "phy/nr/pbch.h"
@@ -1756,6 +1757,114 @@ TEST(lte_scfdma_nfft_mapping) {
   CHECK(phy::lte::lte_scfdma_nfft(50) == 1024);
   CHECK(phy::lte::lte_scfdma_nfft(75) == 2048);
   CHECK(phy::lte::lte_scfdma_nfft(100) == 2048);
+}
+
+TEST(lte_dci_encode_matches_matlab) {
+  std::ifstream f("tools/data/lte_ref/lte_dci_ref.txt");
+  CHECK(f.good());
+  int cases = 0;
+  std::string head, dciStr, cwStr;
+  while (std::getline(f, head)) {
+    if (head.empty()) continue;
+    int Kin = 0, rnti = 0, outlen = 0, n = 0, mcrc = 0;
+    std::sscanf(head.c_str(), "%d %d %d %d %d", &Kin, &rnti, &outlen, &n, &mcrc);
+    if (!std::getline(f, dciStr)) break;
+    if (!std::getline(f, cwStr)) break;
+    (void)mcrc;
+
+    bvec dci(static_cast<std::size_t>(Kin));
+    for (int i = 0; i < Kin; ++i) dci[static_cast<std::size_t>(i)] = static_cast<std::uint8_t>(dciStr[static_cast<std::size_t>(i)] - '0');
+
+    bvec mine;
+    phy::lte::lte_dci_encode(dci.data(), Kin, rnti, outlen, mine);
+    CHECK(static_cast<int>(mine.size()) == n);
+    int mism = 0;
+    const int cnt = std::min(n, static_cast<int>(mine.size()));
+    for (int i = 0; i < cnt; ++i)
+      mism += (mine[static_cast<std::size_t>(i)] != static_cast<std::uint8_t>(cwStr[static_cast<std::size_t>(i)] - '0'));
+    if (mism) std::printf("    [lte_dci K=%d rnti=%d len=%d] %d/%d differ\n", Kin, rnti, outlen, mism, cnt);
+    CHECK(mism == 0);
+    ++cases;
+  }
+  CHECK(cases >= 5);
+}
+
+TEST(lte_dci_encode_decode_roundtrip) {
+  rnd::Rng rng(777);
+  const struct { int K; int rnti; int outlen; } cases[] = {
+      {20, 4660, 72}, {27, 1, 144}, {43, 0, 288}, {55, 12345, 576}};
+  for (const auto& tc : cases) {
+    bvec dci;
+    rng.random_bits(dci, static_cast<std::size_t>(tc.K));
+    bvec cw;
+    phy::lte::lte_dci_encode(dci.data(), tc.K, tc.rnti, tc.outlen, cw);
+
+    std::vector<float> llr(static_cast<std::size_t>(tc.outlen));
+    for (int i = 0; i < tc.outlen; ++i) llr[static_cast<std::size_t>(i)] = cw[static_cast<std::size_t>(i)] ? -1000.f : 1000.f;
+
+    bvec out;
+    CHECK(phy::lte::lte_dci_decode(llr.data(), tc.outlen, tc.rnti, tc.K, out));
+    CHECK(out == dci);
+    // a wrong RNTI must be rejected by the masked CRC
+    bvec bad;
+    CHECK(!phy::lte::lte_dci_decode(llr.data(), tc.outlen, tc.rnti ^ 1, tc.K, bad));
+  }
+}
+
+TEST(lte_pcfich_matches_matlab) {
+  std::ifstream f("tools/data/lte_ref/lte_pcfich_ref.txt");
+  CHECK(f.good());
+  int cases = 0;
+  std::string head, cwStr, reStr, imStr;
+  while (std::getline(f, head)) {
+    if (head.empty()) continue;
+    int cfi = 0, n = 0;
+    std::sscanf(head.c_str(), "%d %d", &cfi, &n);
+    if (!std::getline(f, cwStr)) break;
+    if (!std::getline(f, reStr)) break;
+    if (!std::getline(f, imStr)) break;
+
+    std::vector<int> refCw, refRe, refIm;
+    auto parse = [](const std::string& s, std::vector<int>& o) {
+      std::istringstream iss(s);
+      int x;
+      while (iss >> x) o.push_back(x);
+    };
+    parse(cwStr, refCw); parse(reStr, refRe); parse(imStr, refIm);
+
+    // codeword table
+    int cwMism = 0;
+    const std::uint8_t* cw = phy::lte::lte_pcfich_codeword(cfi);
+    for (int i = 0; i < 32; ++i) cwMism += (static_cast<int>(cw[i]) != refCw[static_cast<std::size_t>(i)]);
+
+    // QPSK symbols (scrambling + modulation)
+    cvec sym;
+    phy::lte::lte_pcfich(cfi, 42, 0, sym);
+    CHECK(static_cast<int>(sym.size()) == n);
+    int symMism = 0;
+    for (int i = 0; i < n && i < static_cast<int>(sym.size()); ++i) {
+      const double dr = sym[static_cast<std::size_t>(i)].real() - refRe[static_cast<std::size_t>(i)] / 1e6;
+      const double di = sym[static_cast<std::size_t>(i)].imag() - refIm[static_cast<std::size_t>(i)] / 1e6;
+      if (std::fabs(dr) > 3e-6 || std::fabs(di) > 3e-6) ++symMism;
+    }
+    if (cwMism || symMism)
+      std::printf("    [lte_pcfich cfi=%d] cwMism=%d symMism=%d\n", cfi, cwMism, symMism);
+    CHECK(cwMism == 0);
+    CHECK(symMism == 0);
+    ++cases;
+  }
+  CHECK(cases >= 3);
+}
+
+TEST(lte_pdcch_scrambling_involution) {
+  rnd::Rng rng(5);
+  bvec bits;
+  rng.random_bits(bits, 288);
+  const bvec orig = bits;
+  phy::lte::lte_pdcch_scramble(bits, 42, 0);
+  CHECK(bits != orig);
+  phy::lte::lte_pdcch_scramble(bits, 42, 0);
+  CHECK(bits == orig);
 }
 
 int main() {
