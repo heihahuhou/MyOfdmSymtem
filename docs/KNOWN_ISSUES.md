@@ -49,30 +49,19 @@
 - 序列跳变（nid=500, cs=5, N_RB=15）
 - 大带宽（nid=7, cs=2, N_RB=25）
 
-**剩余**：**group hopping 未通过验证**。
+**剩余**：~~group hopping~~ **已解决（v0.4.10）**。
 
-继续排查后得到的关键事实：
+**根因**：group hopping 的伪随机序列初始化是 **`c_init = floor(N_ID/30)`**，不是序列跳变/循环移位跳变用的 `floor(N_ID/30)·2^5 + f_ss`。三个跳变各有不同的 c_init 与比特索引：
 
-| N_ID | f_gh = (u − f_ss) mod 30 |
-|---|---|
-| 0 … 29 | [4, 28]（**全部相同**） |
-| 30, 31 | [4, 13] |
-| 60 | [5, 3] |
-| 100 | [5, 16] |
-| 500, 503 | [18, 26] |
+| 跳变 | c_init | 比特索引 |
+|---|---|---|
+| group hopping `f_gh` | `floor(N_ID/30)` | `8·n_s` |
+| sequence hopping `v` | `floor(N_ID/30)·2^5 + f_ss` | `n_s` |
+| cyclic shift `n_PRS` | `floor(N_ID/30)·2^5 + f_ss` | `8·N_symb·n_s`（= 56·n_s） |
 
-即 **`f_gh` 只依赖 `floor(N_ID/30)`，与 `f_ss = N_ID mod 30` 无关**。
+（之前"56 比特步进"的发现其实对应 `n_PRS` 的 `8·N_symb·n_s`，我误把它套到了 group hopping 上；group hopping 的步进是 `8·n_s`。）
 
-这直接**排除**了规范字面公式 `c_init = floor(N_ID/30)·2^5 + f_ss`——若成立，N_ID = 0…29 的 c_init 会依次为 0…29，f_gh 必然随 N_ID 变化，而实测完全不变。
-
-已尝试且均失败的模型（都用 5 个 floor 值 {0,1,2,3,16} + 共同偏移 + 56 比特步进交叉验证）：
-- `c_init = floor(N_ID/30)` —— 无共同偏移
-- `c_init = floor(N_ID/30)·32` —— 无共同偏移
-- `c_init = floor(N_ID/30)·32 + c`（c 遍历 0..31，偏移遍历 0..300）—— **无解**
-
-结论：group hopping 的伪随机序列初始化还有我没掌握的成分。`Hopping="Group"` 时结果不可信；其余配置（`Off` / `Sequence`）已验证。
-
-**下一步建议**：用 `ltePUSCHDRS` 的 `info.SeqGroup` 在**更多 floor 值**（如 4,5,6,…,15）上取样，做出 f_gh(floor) 的完整表，再反推它到底是 Gold 序列、还是某张查找表。
+**验证**：`lte_pusch_dmrs` 对全部 6 组参考配置 **0 失配**（含 Hopping=Group 与 Sequence）。74 tests 全绿。
 
 ---
 

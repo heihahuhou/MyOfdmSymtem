@@ -83,32 +83,36 @@ void lte_pusch_dmrs(const LtePuschConfig& cfg, int n_rb_alloc, int prb_start, cv
   symbols.reserve(static_cast<std::size_t>(2 * Msc));
   slot_info.assign(2, PuschDmrsSlotInfo{});
 
-  nr::GoldSequence gseq(cinit);
+  // Three distinct pseudo-random sequences per TS 36.211 5.5.1.3/5.5.1.4/5.5.1.5:
+  //   group hopping  f_gh: c_init = floor(N_ID/30),        index 8*n_s
+  //   sequence hop   v   : c_init = floor(N_ID/30)*32+f_ss, index n_s
+  //   cyclic shift   nPRS: c_init = floor(N_ID/30)*32+f_ss, index 56*n_s (= 8*N_symb*n_s)
+  nr::GoldSequence gGroup(static_cast<std::uint32_t>(cfg.n_cell_id / 30));
+  nr::GoldSequence gSeq(cinit);
+
+  // generate enough of both
+  std::vector<std::uint8_t> groupBits(32, 0);
   std::vector<std::uint8_t> seqBits(512, 0);
-  gseq.generate(seqBits.data(), seqBits.size());
+  gGroup.generate(groupBits.data(), groupBits.size());
+  gSeq.generate(seqBits.data(), seqBits.size());
 
   const bool useSeqHop = (cfg.hopping == "Sequence") && (Msc >= 36);
   const bool useGroupHop = (cfg.hopping == "Group");
 
   for (int ns = 0; ns < 2; ++ns) {
-    // Hopping index base. Recovered empirically: the pseudo-random sequence advances by
-    // 56 bits per slot (8 * 7, i.e. 8 bits times the 7 symbols of a slot), NOT the 8*n_s
-    // the literal reading of 36.211 5.5.1.5 suggests. Verified over 120 (cell ID, slot)
-    // pairs: offsets 0/56 for subframe 0 and 112/168 for subframe 1 match all of them.
-    const int hopBase = 56 * ns;
-
-    // f_gh(n_s) = sum_{i=0..7} c(hopBase + i) * 2^i
+    // f_gh(n_s) = sum_{i=0..7} c(8*n_s + i) * 2^i, from the group-hopping sequence
     int fgh = 0;
     if (useGroupHop)
-      for (int i = 0; i < 8; ++i) fgh += (seqBits[static_cast<std::size_t>(hopBase + i)] << i);
+      for (int i = 0; i < 8; ++i) fgh += (groupBits[static_cast<std::size_t>(8 * ns + i)] << i);
     const int u = ((fgh % 30) + fss) % 30;
 
-    // v: sequence hopping uses c(hopBase) when M_sc >= 3*N_RB_sc
+    // v: sequence hopping uses c(n_s)
     int v = 0;
-    if (useSeqHop) v = seqBits[static_cast<std::size_t>(hopBase)];
+    if (useSeqHop) v = seqBits[static_cast<std::size_t>(ns)];
 
-    // n_PRS(n_s): cyclic shift hopping, 8 bits at the same per-slot base
+    // n_PRS(n_s): cyclic shift hopping at index 8*N_symb*n_s
     int nPrs = 0;
+    const int hopBase = 56 * ns;
     for (int i = 0; i < 8; ++i) nPrs += (seqBits[static_cast<std::size_t>(hopBase + i)] << i);
     // n1_DMRS comes from TS 36.211 Table 5.5.2.1.1-1, not directly from the CyclicShift field
     static const int kDmrsShift[8] = {0, 2, 3, 4, 6, 8, 9, 10};
@@ -126,8 +130,6 @@ void lte_pusch_dmrs(const LtePuschConfig& cfg, int n_rb_alloc, int prb_start, cv
     slot_info[static_cast<std::size_t>(ns)].n_cs = ncs;
     slot_info[static_cast<std::size_t>(ns)].n_zc = nzc;
   }
-  // the base sequence must have been long enough for the deepest hop index
-  (void)0;
 }
 
 void lte_pusch_scramble(bvec& bits, int rnti, int q, int ns) {
