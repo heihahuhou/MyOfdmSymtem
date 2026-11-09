@@ -41,7 +41,7 @@ function gen_lte_ref(outdir)
   fprintf('wrote lte_ratematch_ref.txt\n');
 
   % ---- convolutional rate matching (input length must be a multiple of 3) ----
-  ccCases = {132, 100; 132, 300; 33, 20};
+  ccCases = {132, 100; 132, 300; 33, 20; 66, 200; 132, 50; 99, 500; 309, 800; 6, 12};
   fid = fopen(fullfile(outdir, 'lte_ratematch_conv_ref.txt'), 'w');
   for i = 1:size(ccCases, 1)
     K = ccCases{i,1}; E = ccCases{i,2};

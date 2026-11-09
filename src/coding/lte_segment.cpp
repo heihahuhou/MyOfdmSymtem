@@ -200,10 +200,14 @@ void lte_rate_match_conv(const std::vector<int8_t>& d3, int E, bvec& out) {
   for (int i = 0; i < 3; ++i) {
     v[i].assign(static_cast<std::size_t>(Kpi), -1);
     for (int k = 0; k < Kpi; ++k) {
+      // Convolutional sub-block interleaving: identical structure to turbo but the source
+      // column index is the permutation value with its LSB FLIPPED (P[j] XOR 1), recovered
+      // from a 12-bit binary-signature probe. That is not the same as adding or subtracting
+      // one (the two agree only for even P[j]).
       const int row = k % Rsub;
       const int col = k / Rsub;
-      int yIdx = row * Csub + kSubBlockPerm[col] + 1;  // conv: index+1 for all sub-blocks
-      const int dIdx = yIdx - ND;  // no wraparound: the tail simply falls into the NULL zone
+      const int yIdx = (row * Csub + kSubBlockPerm[col]) ^ 1;
+      const int dIdx = yIdx - ND;
       if (dIdx >= 0 && dIdx < Kp) v[i][static_cast<std::size_t>(k)] = d3[static_cast<std::size_t>(i * Kp + dIdx)];
     }
   }

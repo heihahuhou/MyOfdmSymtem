@@ -1494,13 +1494,9 @@ TEST(lte_ratematch_turbo_matches_matlab) {
 }
 
 TEST(lte_ratematch_conv_matches_matlab) {
-  // DIAGNOSTIC: convolutional rate matching is close but not bit-exact yet (see
-  // docs/KNOWN_ISSUES.md). Length is asserted; the mismatch count is reported.
   std::ifstream f("tools/data/lte_ref/lte_ratematch_conv_ref.txt");
   CHECK(f.good());
   int cases = 0;
-  int totalMism = 0;
-  int totalBits = 0;
   std::string head, in_str, out_str;
   while (std::getline(f, head)) {
     if (head.empty()) continue;
@@ -1515,14 +1511,44 @@ TEST(lte_ratematch_conv_matches_matlab) {
     bvec mine;
     coding::lte_rate_match_conv(in, E, mine);
     CHECK(static_cast<int>(mine.size()) == Elen);
+    int mism = 0;
     const int n = std::min(Elen, static_cast<int>(mine.size()));
     for (int i = 0; i < n; ++i)
-      totalMism += (mine[static_cast<std::size_t>(i)] != static_cast<std::uint8_t>(out_str[static_cast<std::size_t>(i)] - '0'));
-    totalBits += n;
+      mism += (mine[static_cast<std::size_t>(i)] != static_cast<std::uint8_t>(out_str[static_cast<std::size_t>(i)] - '0'));
+    if (mism) std::printf("    [lte_rm_conv K=%d E=%d] %d/%d differ\n", K, E, mism, n);
+    CHECK(mism == 0);
     ++cases;
   }
-  CHECK(cases >= 3);
-  std::printf("    [lte_rm_conv diagnostic] %d/%d bits differ from MATLAB\n", totalMism, totalBits);
+  CHECK(cases >= 6);
+}
+
+TEST(lte_turbo_encode_matches_matlab) {
+  std::ifstream f("tools/data/lte_ref/lte_turbo_ref.txt");
+  CHECK(f.good());
+  int cases = 0;
+  std::string head, in_str, out_str;
+  while (std::getline(f, head)) {
+    if (head.empty()) continue;
+    int K = 0, outLen = 0;
+    std::sscanf(head.c_str(), "%d %d", &K, &outLen);
+    if (!std::getline(f, in_str)) break;
+    if (!std::getline(f, out_str)) break;
+
+    bvec in(static_cast<std::size_t>(K));
+    for (int i = 0; i < K; ++i) in[static_cast<std::size_t>(i)] = static_cast<std::uint8_t>(in_str[static_cast<std::size_t>(i)] - '0');
+
+    bvec mine;
+    coding::turbo_encode(in.data(), K, mine);
+    CHECK(static_cast<int>(mine.size()) == outLen);
+    int mism = 0;
+    const int n = std::min(outLen, static_cast<int>(mine.size()));
+    for (int i = 0; i < n; ++i)
+      mism += (mine[static_cast<std::size_t>(i)] != static_cast<std::uint8_t>(out_str[static_cast<std::size_t>(i)] - '0'));
+    if (mism) std::printf("    [lte_turbo_enc K=%d] %d/%d differ\n", K, mism, n);
+    CHECK(mism == 0);
+    ++cases;
+  }
+  CHECK(cases >= 2);
 }
 
 int main() {
