@@ -20,6 +20,7 @@
 #include "phy/sim/link_pdsch.h"
 #include "phy/sim/link_pdsch_coded.h"
 #include "phy/sim/link_pdcch.h"
+#include "phy/sim/link_lte_pdsch.h"
 #include "phy/sim/link_ssb.h"
 
 namespace fs = std::filesystem;
@@ -125,7 +126,7 @@ bool apply_cli(sim::LinkConfig& cfg, const std::map<std::string, std::string>& k
       } else if (k == "config" || k == "sim" || k == "channel" || k == "doppler" || k == "ds" || k == "dmrs-l0" ||
                  k == "fade-mode" || k == "est-smooth" || k == "code-rate" || k == "ldpc-iter" || k == "max-retx" ||
                  k == "transform-precoding" || k == "ncellid" || k == "ibar-ssb" || k == "Lssb" || k == "dci-len" ||
-                 k == "al") {
+                 k == "al" || k == "pdcch-sym" || k == "tbs") {
         // handled elsewhere (apply_pdsch_cli / main)
       } else {
         err = "unknown option --" + k;
@@ -490,6 +491,54 @@ int main(int argc, char** argv) {
 
     sim::SweepResult res;
     try { res = sim::run_pdcch_sweep(cfg, true); }
+    catch (const std::exception& e) { std::cerr << "simulation failed: " << e.what() << "\n"; return 1; }
+    std::printf("\n%s", sim::console_table(res).c_str());
+    std::printf("\nelapsed %.2f s\n", res.elapsed_s);
+    return write_outputs(out_dir, res) ? 0 : 1;
+  }
+
+  if (sim_type == "lte_pdsch") {
+    sim::LtePdschConfig cfg;
+    cfg.ofdm.n_rb = 25;
+    cfg.min_slots = 50;
+    cfg.tbs = 2216;
+
+    if (!config_path.empty()) {
+      json::Value v;
+      std::string err;
+      if (!json::load_file(config_path, v, err)) { std::cerr << err << "\n"; return 1; }
+      try {
+        apply_ofdm_json(cfg, v);
+        const json::Value& ch = v["channel"];
+        if (ch.has("type")) cfg.channel = ch["type"].as_string(cfg.channel);
+        if (ch.has("doppler_hz")) cfg.doppler_hz = ch["doppler_hz"].as_double(cfg.doppler_hz);
+        if (ch.has("delay_spread_ns")) cfg.delay_spread_ns = ch["delay_spread_ns"].as_double(cfg.delay_spread_ns);
+        if (v.has("n_cell_id")) cfg.n_cell_id = v["n_cell_id"].as_int(cfg.n_cell_id);
+        if (v.has("n_pdcch_sym")) cfg.n_pdcch_sym = v["n_pdcch_sym"].as_int(cfg.n_pdcch_sym);
+        if (v.has("tbs")) cfg.tbs = v["tbs"].as_int(cfg.tbs);
+        if (v.has("max_iter")) cfg.max_iter = v["max_iter"].as_int(cfg.max_iter);
+      } catch (const std::exception& e) { std::cerr << "config error: " << e.what() << "\n"; return 1; }
+    }
+    std::string err;
+    if (!apply_cli(cfg, kv, out_dir, err)) { std::cerr << err << "\n"; return 2; }
+    if (const auto it = kv.find("channel"); it != kv.end()) cfg.channel = it->second;
+    if (const auto it = kv.find("doppler"); it != kv.end()) cfg.doppler_hz = std::stod(it->second);
+    if (const auto it = kv.find("ds"); it != kv.end()) cfg.delay_spread_ns = std::stod(it->second);
+    if (const auto it = kv.find("ncellid"); it != kv.end()) cfg.n_cell_id = std::stoi(it->second);
+    if (const auto it = kv.find("pdcch-sym"); it != kv.end()) cfg.n_pdcch_sym = std::stoi(it->second);
+    if (const auto it = kv.find("tbs"); it != kv.end()) cfg.tbs = std::stoi(it->second);
+    finalize_common(cfg);
+
+    std::printf("PHYSim %s\n", kVersion);
+    std::printf("link  : %s\nwave  : LTE CP-OFDM, 15 kHz, n_fft=%d, n_rb=%d, n_sym=%d\n", cfg.name.c_str(),
+                cfg.ofdm.n_rb, cfg.ofdm.n_rb, cfg.ofdm.n_sym);
+    std::printf("pdsch : n_cell_id=%d, rnti=%u, TBS=%d, PDCCH=%d sym, qam=%s, channel=%s\n", cfg.n_cell_id,
+                cfg.rnti, cfg.tbs, cfg.n_pdcch_sym, nr::qam_to_string(cfg.qam), cfg.channel.c_str());
+    std::printf("sweep : SNR %.1f..%.1f dB step %.1f, trials/pt=%d\n\n", cfg.snr_start_db, cfg.snr_stop_db,
+                cfg.snr_step_db, cfg.min_slots);
+
+    sim::SweepResult res;
+    try { res = sim::run_lte_pdsch_sweep(cfg, true); }
     catch (const std::exception& e) { std::cerr << "simulation failed: " << e.what() << "\n"; return 1; }
     std::printf("\n%s", sim::console_table(res).c_str());
     std::printf("\nelapsed %.2f s\n", res.elapsed_s);

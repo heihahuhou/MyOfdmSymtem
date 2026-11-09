@@ -25,6 +25,8 @@
 #include "phy/nr/dmrs.h"
 #include "phy/nr/modulation.h"
 #include "phy/nr/ofdm.h"
+#include "phy/lte/ofdm.h"
+#include "phy/lte/pdsch.h"
 #include "phy/nr/pbch.h"
 #include "phy/nr/pdcch.h"
 #include "phy/nr/prach.h"
@@ -1549,6 +1551,148 @@ TEST(lte_turbo_encode_matches_matlab) {
     ++cases;
   }
   CHECK(cases >= 2);
+}
+
+TEST(lte_ofdm_params_match_matlab) {
+  // Reference from lteOFDMInfo: Nfft, sampling rate and the 14/12 cyclic prefix lengths.
+  std::ifstream f("tools/data/lte_ref/lte_ofdm_ref.txt");
+  CHECK(f.good());
+  int cases = 0;
+  std::string head, cpStr, tail;
+  while (std::getline(f, head)) {
+    if (head.empty()) continue;
+    char cpName[16] = {0};
+    int nRb = 0, nFft = 0, fs = 0, ncp = 0;
+    std::sscanf(head.c_str(), "%d %15s %d %d %d", &nRb, cpName, &nFft, &fs, &ncp);
+    if (!std::getline(f, cpStr)) break;
+    if (!std::getline(f, tail)) break;
+
+    const bool ext = (std::string(cpName) == "Extended");
+    const phy::lte::LteOfdmParams p = phy::lte::lte_ofdm_params(nRb, ext);
+    CHECK(p.n_fft == nFft);
+    CHECK(static_cast<int>(std::llround(p.sample_rate_hz())) == fs);
+
+    const std::vector<int> cps = phy::lte::lte_cp_lengths(p);
+    CHECK(static_cast<int>(cps.size()) == ncp);
+
+    // parse the reference CP list
+    std::istringstream iss(cpStr);
+    int v = 0, idx = 0, mism = 0;
+    while (iss >> v) {
+      if (idx < static_cast<int>(cps.size()) && cps[static_cast<std::size_t>(idx)] != v) ++mism;
+      ++idx;
+    }
+    if (mism) std::printf("    [lte_ofdm n_rb=%d %s] %d CP length mismatches\n", nRb, cpName, mism);
+    CHECK(mism == 0);
+    ++cases;
+  }
+  CHECK(cases >= 12);
+}
+
+TEST(lte_ofdm_roundtrip) {
+  for (int nRb : {6, 25, 50}) {
+    for (bool ext : {false, true}) {
+      const phy::lte::LteOfdmParams p = phy::lte::lte_ofdm_params(nRb, ext);
+      phy::lte::LteGrid tx, rx;
+      tx.resize(p.n_sym(), p.occupied_sc());
+      rnd::Rng rng(static_cast<std::uint64_t>(nRb) * 7 + (ext ? 1 : 0));
+      for (auto& s : tx.data) s = cf(rng.gauss(), rng.gauss());
+
+      cvec wave;
+      phy::lte::lte_ofdm_modulate(p, tx, wave);
+      phy::lte::lte_ofdm_demodulate(p, wave, rx);
+
+      double maxErr = 0.0;
+      for (std::size_t i = 0; i < tx.data.size(); ++i) maxErr = std::max(maxErr, double(std::abs(tx.data[i] - rx.data[i])));
+      if (maxErr > 1e-4) std::printf("    [lte_ofdm rt n_rb=%d ext=%d] maxErr=%.3e\n", nRb, int(ext), maxErr);
+      CHECK(maxErr < 1e-4);
+    }
+  }
+}
+
+TEST(lte_crs_matches_matlab) {
+  std::ifstream f("tools/data/lte_ref/lte_crs_ref.txt");
+  CHECK(f.good());
+  int cases = 0;
+  std::string head, idxStr, reStr, imStr, nscStr;
+  while (std::getline(f, head)) {
+    if (head.empty()) continue;
+    char cpName[16] = {0};
+    int nRb = 0, nid = 0, n = 0;
+    std::sscanf(head.c_str(), "%d %d %15s %d", &nRb, &nid, cpName, &n);
+    if (!std::getline(f, idxStr)) break;
+    if (!std::getline(f, reStr)) break;
+    if (!std::getline(f, imStr)) break;
+    if (!std::getline(f, nscStr)) break;
+
+    const bool ext = (std::string(cpName) == "Extended");
+    const phy::lte::LteOfdmParams p = phy::lte::lte_ofdm_params(nRb, ext);
+
+    std::vector<int> refIdx;
+    {
+      std::istringstream iss(idxStr);
+      int v;
+      while (iss >> v) refIdx.push_back(v);
+    }
+    std::vector<int> refRe, refIm;
+    {
+      std::istringstream iss(reStr);
+      int v;
+      while (iss >> v) refRe.push_back(v);
+      std::istringstream is2(imStr);
+      while (is2 >> v) refIm.push_back(v);
+    }
+
+    std::vector<int> myIdx;
+    cvec mySym;
+    phy::lte::lte_crs_port0(p, nid, myIdx, mySym);
+
+    CHECK(static_cast<int>(myIdx.size()) == n);
+    int idxMism = 0, symMism = 0;
+    const int cnt = std::min(n, static_cast<int>(myIdx.size()));
+    for (int i = 0; i < cnt; ++i) {
+      if (myIdx[static_cast<std::size_t>(i)] != refIdx[static_cast<std::size_t>(i)]) ++idxMism;
+      const int re = static_cast<int>(std::lround(mySym[static_cast<std::size_t>(i)].real() * 1e6));
+      const int im = static_cast<int>(std::lround(mySym[static_cast<std::size_t>(i)].imag() * 1e6));
+      if (re != refRe[static_cast<std::size_t>(i)] || im != refIm[static_cast<std::size_t>(i)]) ++symMism;
+    }
+    if (idxMism || symMism)
+      std::printf("    [lte_crs nrb=%d nid=%d %s] idxMism=%d symMism=%d\n", nRb, nid, cpName, idxMism, symMism);
+    CHECK(idxMism == 0);
+    CHECK(symMism == 0);
+    ++cases;
+  }
+  CHECK(cases >= 5);
+}
+
+TEST(lte_pdsch_re_map_excludes_crs_and_control) {
+  const phy::lte::LteOfdmParams p = phy::lte::lte_ofdm_params(6, false);
+  std::vector<int> crsIdx;
+  cvec crsSym;
+  phy::lte::lte_crs_port0(p, 0, crsIdx, crsSym);
+
+  std::vector<int> pdschIdx;
+  phy::lte::lte_pdsch_re_indices(p, 0, 2, pdschIdx);
+
+  const int total = p.n_sym() * p.occupied_sc();
+  // only the CRS that fall inside the PDSCH region (l >= n_pdcch_sym) reduce the count
+  int crsInPdsch = 0;
+  for (int i : crsIdx)
+    if (i / p.occupied_sc() >= 2) ++crsInPdsch;
+  CHECK(static_cast<int>(pdschIdx.size()) == total - 2 * p.occupied_sc() - crsInPdsch);
+
+  // no overlap with CRS, none in the first two symbols, strictly increasing
+  std::vector<char> used(static_cast<std::size_t>(total), 0);
+  for (int i : crsIdx) used[static_cast<std::size_t>(i)] = 1;
+  bool ok = true;
+  int prev = -1;
+  for (int i : pdschIdx) {
+    if (used[static_cast<std::size_t>(i)]) ok = false;
+    if (i / p.occupied_sc() < 2) ok = false;
+    if (i <= prev) ok = false;
+    prev = i;
+  }
+  CHECK(ok);
 }
 
 int main() {

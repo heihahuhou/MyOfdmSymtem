@@ -185,6 +185,105 @@ void lte_rate_match_turbo(const std::vector<int8_t>& d3, int E, int rv, bvec& ou
   }
 }
 
+// Build the list of transmittable buffer entries as (stream, index-within-stream), in
+// circular-buffer order, plus the compressed offset of the uncompressed k0.
+namespace {
+
+struct TurboBuffer {
+  std::vector<std::pair<int, int>> entries;  // (stream, d index)
+  int k0c = 0;                               // compressed start offset
+  int kw = 0;                                // uncompressed buffer length
+};
+
+TurboBuffer build_turbo_buffer(int Kp, int rv) {
+  constexpr int Csub = 32;
+  constexpr int kPerm[32] = {0, 16, 8, 24, 4, 20, 12, 28, 2, 18, 10, 26, 6, 22, 14, 30,
+                             1, 17, 9, 25, 5, 21, 13, 29, 3, 19, 11, 27, 7, 23, 15, 31};
+  const int Rsub = (Kp + Csub - 1) / Csub;
+  const int Kpi = Rsub * Csub;
+  const int ND = Kpi - Kp;
+  const int Kw = 3 * Kpi;
+
+  TurboBuffer t;
+  t.kw = Kw;
+  t.entries.reserve(static_cast<std::size_t>(Kw));
+
+  // uncompressed validity, to convert k0 into the compressed index
+  std::vector<char> valid(static_cast<std::size_t>(Kw), 0);
+  for (int k = 0; k < Kpi; ++k) {
+    const int row = k % Rsub, col = k / Rsub;
+    const int y0 = row * Csub + kPerm[col];
+    if (y0 - ND >= 0 && y0 - ND < Kp) valid[static_cast<std::size_t>(k)] = 1;
+    if (y0 - ND >= 0 && y0 - ND < Kp) t.entries.emplace_back(0, y0 - ND);
+  }
+  for (int k = 0; k < Kpi; ++k) {
+    const int row = k % Rsub, col = k / Rsub;
+    const int y0 = row * Csub + kPerm[col];
+    const int d1 = y0 - ND;
+    if (d1 >= 0 && d1 < Kp) {
+      valid[static_cast<std::size_t>(Kpi + 2 * k)] = 1;
+      t.entries.emplace_back(1, d1);
+    }
+    int y2 = y0 + 1;
+    if (y2 >= Kpi) y2 -= Kpi;
+    const int d2 = y2 - ND;
+    if (d2 >= 0 && d2 < Kp) {
+      valid[static_cast<std::size_t>(Kpi + 2 * k + 1)] = 1;
+      t.entries.emplace_back(2, d2);
+    }
+  }
+
+  int k0 = Rsub * (2 * ((Kw + 8 * Rsub - 1) / (8 * Rsub)) * rv + 2);
+  k0 %= Kw;
+  int cnt = 0;
+  for (int i = 0; i < k0; ++i) cnt += valid[static_cast<std::size_t>(i)];
+  t.k0c = cnt;
+  return t;
+}
+
+}  // namespace
+
+void lte_rate_recover_turbo(const float* llr, int E, int Kp, int rv, std::vector<float>& d3llr) {
+  const TurboBuffer t = build_turbo_buffer(Kp, rv);
+  d3llr.assign(static_cast<std::size_t>(3 * Kp), 0.f);
+  const int Ncb = static_cast<int>(t.entries.size());
+  if (Ncb == 0) throw std::runtime_error("lte_rate_recover_turbo: empty buffer");
+  for (int j = 0; j < E; ++j) {
+    const int idx = (t.k0c + j) % Ncb;
+    const auto& pr = t.entries[static_cast<std::size_t>(idx)];
+    d3llr[static_cast<std::size_t>(pr.first * Kp + pr.second)] += llr[j];
+  }
+}
+
+void lte_rate_recover_conv(const float* llr, int E, int Kp, std::vector<float>& d3llr) {
+  constexpr int Csub = 32;
+  constexpr int kPerm[32] = {0, 16, 8, 24, 4, 20, 12, 28, 2, 18, 10, 26, 6, 22, 14, 30,
+                             1, 17, 9, 25, 5, 21, 13, 29, 3, 19, 11, 27, 7, 23, 15, 31};
+  const int Rsub = (Kp + Csub - 1) / Csub;
+  const int Kpi = Rsub * Csub;
+  const int ND = Kpi - Kp;
+  const int Kw = 3 * Kpi;
+
+  // sequential collection: stream i occupies [i*Kpi, (i+1)*Kpi)
+  std::vector<std::pair<int, int>> entries;
+  entries.reserve(static_cast<std::size_t>(Kw));
+  for (int i = 0; i < 3; ++i) {
+    for (int k = 0; k < Kpi; ++k) {
+      const int row = k % Rsub, col = k / Rsub;
+      const int y = (row * Csub + kPerm[col]) ^ 1;
+      const int d = y - ND;
+      if (d >= 0 && d < Kp) entries.emplace_back(i, d);
+    }
+  }
+  d3llr.assign(static_cast<std::size_t>(3 * Kp), 0.f);
+  const int Ncb = static_cast<int>(entries.size());
+  if (Ncb == 0) throw std::runtime_error("lte_rate_recover_conv: empty buffer");
+  for (int j = 0; j < E; ++j) {
+    const auto& pr = entries[static_cast<std::size_t>(j % Ncb)];
+    d3llr[static_cast<std::size_t>(pr.first * Kp + pr.second)] += llr[j];
+  }
+}
+
 void lte_rate_match_conv(const std::vector<int8_t>& d3, int E, bvec& out) {
   // 36.212 5.1.4.2: same sub-block interleaving / collection as turbo but with no
   // redundancy version (k0 = 0) and no sub-block-2 index shift.

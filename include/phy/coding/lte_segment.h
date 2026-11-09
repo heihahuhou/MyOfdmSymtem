@@ -38,4 +38,11 @@ void lte_rate_match_turbo(const std::vector<int8_t>& d3, int E, int rv, bvec& ou
 // Convolutional rate matching (36.212 5.1.4.2).
 void lte_rate_match_conv(const std::vector<int8_t>& d3, int E, bvec& out);
 
+// Inverse of lte_rate_match_turbo: scatter E LLRs back onto the 3*K' soft-bit stream
+// (LLRs at positions that were not transmitted stay 0). Kp is the per-sub-block length.
+void lte_rate_recover_turbo(const float* llr, int E, int Kp, int rv, std::vector<float>& d3llr);
+
+// Inverse of lte_rate_match_conv.
+void lte_rate_recover_conv(const float* llr, int E, int Kp, std::vector<float>& d3llr);
+
 }  // namespace phy::coding
