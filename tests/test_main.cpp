@@ -29,6 +29,7 @@
 #include "phy/nr/sequence.h"
 #include "phy/nr/ssb.h"
 #include "phy/nr/ssb_tables.h"
+#include "phy/nr/uci.h"
 #include "phy/sim/link_ofdm_awgn.h"
 #include "phy/sim/link_pdsch.h"
 
@@ -1259,14 +1260,77 @@ TEST(pdcch_re_mapping_and_dmrs) {
   CHECK(max_dev < 1e-5);
 }
 
+TEST(uci_triangular_perm_is_bijection) {
+  for (int E : {24, 108, 216, 288, 552, 864}) {
+    std::vector<int> perm;
+    nr::triangular_perm(E, perm);
+    CHECK(static_cast<int>(perm.size()) == E);
+    std::vector<bool> seen(static_cast<std::size_t>(E), false);
+    bool ok = true;
+    for (int p : perm) {
+      if (p < 0 || p >= E || seen[static_cast<std::size_t>(p)]) ok = false;
+      else seen[static_cast<std::size_t>(p)] = true;
+    }
+    CHECK(ok);
+  }
+}
+
+TEST(uci_encode_decode_roundtrip) {
+  rnd::Rng rng(2024);
+  const struct { int A; int E; } cases[] = {{12, 108}, {20, 216}, {32, 288}, {64, 552}, {100, 864}};
+  for (const auto& tc : cases) {
+    bvec uci;
+    rng.random_bits(uci, static_cast<std::size_t>(tc.A));
+    bvec cw;
+    nr::uci_encode(uci.data(), tc.A, tc.E, cw);
+    CHECK(static_cast<int>(cw.size()) == tc.E);
+
+    std::vector<float> llr(static_cast<std::size_t>(tc.E));
+    for (int i = 0; i < tc.E; ++i) llr[static_cast<std::size_t>(i)] = cw[static_cast<std::size_t>(i)] ? -1000.f : 1000.f;
+
+    bvec out;
+    CHECK(nr::uci_decode(llr.data(), tc.E, tc.A, out));
+    CHECK(out == uci);
+
+    // A corrupted codeword may still decode (the UCI code is very redundant); the
+    // meaningful property is that a *successful* decode never returns wrong bits.
+    std::vector<float> bad = llr;
+    for (std::size_t i = 0; i < bad.size(); i += 3) bad[i] = -bad[i];
+    bvec junk;
+    if (nr::uci_decode(bad.data(), tc.E, tc.A, junk)) CHECK(junk == uci);
+  }
+}
+
+TEST(pucch2_scrambling_and_dmrs) {
+  rnd::Rng rng(31);
+  bvec bits;
+  rng.random_bits(bits, 288);
+  const bvec orig = bits;
+  nr::pucch2_scramble(bits, 499, 4660);
+  CHECK(bits != orig);
+  nr::pucch2_scramble(bits, 499, 4660);
+  CHECK(bits == orig);
+
+  cvec dmrs;
+  nr::pucch2_dmrs(499, 4660, 2, 2, dmrs);
+  CHECK(dmrs.size() == 16);  // 2 RB x 2 sym x 4 DM-RS RE
+  double max_dev = 0;
+  for (const auto& v : dmrs) max_dev = std::max(max_dev, std::fabs(double(std::abs(v)) - 1.0));
+  CHECK(max_dev < 1e-5);
+}
+
 int main() {
   std::printf("PHYSim unit tests\n-----------------\n");
+  std::fflush(stdout);
   int failed_cases = 0;
   for (const auto& t : registry()) {
     const int before = g_failures;
+    std::printf("[run ] %s\n", t.name);
+    std::fflush(stdout);
     t.fn();
     const bool ok = (g_failures == before);
     std::printf("[%s] %s\n", ok ? " ok " : "FAIL", t.name);
+    std::fflush(stdout);
     if (!ok) ++failed_cases;
   }
   std::printf("-----------------\n%d cases, %d failed, %d assertions failed\n", static_cast<int>(registry().size()),

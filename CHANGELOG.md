@@ -2,6 +2,24 @@
 
 所有对用户可见的变更都记录在此。版本号遵循 `主.次.修订`：里程碑完成升"次"位，同一里程碑内的修复升"修订"位。每个版本对应一个 git tag，便于回退。
 
+## [0.2.8] — 2024（M3: UCI 编码 + PUCCH format 2）
+
+### 新增
+- **UCI 编码/解码**（`nr::uci_encode` / `uci_decode`，38.212 6.3）：A≥12 的 Polar 路径——CRC6（A≤19）/CRC11、Polar（上行参数 nMax=10、iIL=false）、速率匹配 + **三角交织**（38.212 5.4.1.3，`triangular_perm`）。
+- **PUCCH format 2**（`pucch2_scramble` / `pucch2_descramble_llr` / `pucch2_dmrs`）：`c_init = n_RNTI·2^16 + n_ID`（38.211 6.3.2.5.1），DM-RS 每 RB 4 个（RE 1,4,7,10）。
+- 测试框架升级：`[run ]` 行 + fflush，崩溃时能定位到具体用例。
+
+### 修复
+- `triangular_perm` 内层循环自增写成了 `++j`（应为 `++i`），导致只读取三角缓冲的第 0 行、置换长度只有 T。**由 `triangular_perm` 的双射性单元测试直接抓到**（提取函数原文隔离复现后定位到字符级）。
+
+### 验证
+- 54 cases, 0 failed（新增 `uci_triangular_perm_is_bijection`、`uci_encode_decode_roundtrip`、`pucch2_scrambling_and_dmrs`）。
+- 覆盖 A=12/20/32/64/100 与 E=108/216/288/552/864；且断言"成功译码必返回正确比特"（无误报）。
+
+### 待补
+- PUCCH format 0/1（ZC 序列、序列选择）、format 3/4（DFT-s-OFDM + 正交覆盖码）
+- UCI 分段路径（A≥360）
+
 ## [0.2.7] — 2024（M3: PDCCH 完整链路 + 盲检）
 
 ### 新增
