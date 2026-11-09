@@ -26,6 +26,7 @@
 #include "phy/nr/ofdm.h"
 #include "phy/nr/pbch.h"
 #include "phy/nr/pdcch.h"
+#include "phy/nr/prach.h"
 #include "phy/nr/sequence.h"
 #include "phy/nr/ssb.h"
 #include "phy/nr/ssb_tables.h"
@@ -1317,6 +1318,82 @@ TEST(pucch2_scrambling_and_dmrs) {
   double max_dev = 0;
   for (const auto& v : dmrs) max_dev = std::max(max_dev, std::fabs(double(std::abs(v)) - 1.0));
   CHECK(max_dev < 1e-5);
+}
+
+TEST(prach_preamble_detection_clean) {
+  const nr::PrachFormatInfo f = nr::prach_format("0");  // L=839
+  CHECK(f.L_ra == 839);
+  const int u = 25;
+  dsp::Fft fft(static_cast<std::size_t>(f.L_ra));
+
+  for (int cv_idx : {0, 1, 2, 5, 17}) {
+    cvec pre;
+    nr::prach_preamble(f, u, cv_idx, pre);
+    CHECK(static_cast<int>(pre.size()) == f.L_ra);
+    // unit magnitude (ZC)
+    double max_dev = 0;
+    for (const auto& v : pre) max_dev = std::max(max_dev, std::fabs(double(std::abs(v)) - 1.0));
+    CHECK(max_dev < 1e-4);
+
+    std::vector<cf> freq(pre);
+    fft.forward(freq.data());
+    const nr::PrachDetectResult r = nr::prach_detect(f, u, freq, 10);
+    CHECK(r.detected);
+    CHECK(r.cv_idx == cv_idx);
+    CHECK(std::abs(r.ta_samples) <= 1);
+  }
+}
+
+TEST(prach_detection_with_timing_advance) {
+  const nr::PrachFormatInfo f = nr::prach_format("0");
+  const int u = 25;
+  dsp::Fft fft(static_cast<std::size_t>(f.L_ra));
+
+  // NOTE: the unambiguous timing window is |ta| <= n_cs/2 (= 7 for n_cs=15). Beyond that
+  // the residual is indistinguishable from an adjacent cyclic shift -- an inherent PRACH
+  // property (N_CS must exceed the cell's maximum round-trip delay).
+  for (int cv_idx : {0, 3, 11}) {
+    cvec pre;
+    nr::prach_preamble(f, u, cv_idx, pre);
+    for (int ta : {0, 4, 7}) {
+      // circular delay by `ta` samples: rx[n] = tx[n - ta]
+      cvec shifted(pre.size());
+      for (int n = 0; n < f.L_ra; ++n)
+        shifted[static_cast<std::size_t>(n)] = pre[static_cast<std::size_t>((n - ta + f.L_ra) % f.L_ra)];
+      std::vector<cf> freq(shifted);
+      fft.forward(freq.data());
+      const nr::PrachDetectResult r = nr::prach_detect(f, u, freq, 10);
+      CHECK(r.detected);
+      CHECK(r.cv_idx == cv_idx);
+      CHECK(r.ta_samples == ta);
+    }
+  }
+}
+
+TEST(prach_detection_with_noise) {
+  const nr::PrachFormatInfo f = nr::prach_format("A1");  // short preamble, L=139
+  CHECK(f.L_ra == 139);
+  rnd::Rng rng(99);
+  const int u = 3;
+  dsp::Fft fft(static_cast<std::size_t>(f.L_ra));
+
+  // 10 dB SNR per sample
+  const float noise_var = 0.1f;
+  const float sigma = std::sqrt(noise_var * 0.5f);
+  int ok = 0, trials = 0;
+  for (int cv_idx = 0; cv_idx < 8; ++cv_idx) {
+    cvec pre;
+    nr::prach_preamble(f, u, cv_idx, pre);
+    cvec rx = pre;
+    for (auto& v : rx) v += cf(sigma * rng.gauss(), sigma * rng.gauss());
+    std::vector<cf> freq(rx);
+    fft.forward(freq.data());
+    const nr::PrachDetectResult r = nr::prach_detect(f, u, freq, 0);
+    ++trials;
+    if (r.detected && r.cv_idx == cv_idx) ++ok;
+  }
+  if (ok != trials) std::printf("    [prach noisy] %d/%d correct\n", ok, trials);
+  CHECK(ok == trials);
 }
 
 int main() {

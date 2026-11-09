@@ -52,16 +52,23 @@
 
 ---
 
-## M3 📡 NR 物理信道（🔄 进行中）
+## M3 📡 NR 物理信道（✅ 主线完成）
 
 - ✅ **PDSCH 编码链路**：TB→CRC24A→分段→LDPC→速率匹配→加扰→QAM→DMRS→OFDM→信道→估计→软解调→逆过程→BLER（AWGN + EPA 验证）。
 - ✅ **HARQ 增量冗余软合并**：多 RV + LLR 累积 + 早期终止。
 - ✅ **PUSCH**（DFT-s-OFDM transform precoding：QAM→DFT→子载波，接收 IDFT 后软解调；全子载波 DMRS）。
 - ✅ **PSS/SSS + SSB 小区搜索**：127 长序列、SSB 网格映射、相关检测 (N_ID1,N_ID2)，检测失败率曲线（AWGN/EPA）。
-- ✅ **PBCH / BCH**：BCH 32bit payload（MIB+SFN+HRF+SSB idx）→ 交织 → 加扰 → CRC24C → Polar(56,E=864) → 速率匹配；接收端 Polar SC 译码 + CRC 校验 + 去交织 → MIB。PBCH 加扰 + PBCH DM-RS（144 QPSK）。payload 与 MATLAB 逐比特对齐。
-- ⏳ **SSB 全链路仿真**（PSS+SSS+PBCH 合并入 SSB 网格 + MIB 解码 + 检测成功率曲线）。
-- ⏳ **PDCCH**（DCI 编码、CCE/REG 交织、聚合等级、盲检）、**PUCCH**（format 0/1/2/3/4）。
-- ⏳ **PRACH**（ZC 前导生成 + 检测 + TA 估计）。
+- ✅ **PBCH / BCH**：32bit payload → 交织 → 加扰 → CRC24C → Polar(56,E=864) → 速率匹配；接收端 SC + CRC → MIB。payload 与 MATLAB 逐比特对齐。
+- ✅ **SSB 全链路**（`ssb_full`）：PSS+SSS+PBCH+DMRS 组装 → OFDM → 小区搜索 → PBCH 均衡 → MIB 解码（阈值 -3 dB）。
+- ✅ **PDCCH**（`pdcch`）：DCI → 掩码 CRC + Polar + 速率匹配 → 加扰 → QPSK → REG/CCE 映射（9 数据 + 3 DMRS RE/REG）→ 盲检 AL{1,2,4,8}（miss 0% @0dB，误检 0%）。
+- ✅ **PUCCH format 2 + UCI 编码**：CRC6/11 + Polar（nMax=10, iIL=false）+ 速率匹配 + 三角交织；PUCCH 加扰与 DM-RS。
+- ✅ **PRACH**：ZC 前导（839/139）、频域相关检测、TA 估计（窗口 ±n_cs/2）。
+
+**余下可选项（非阻塞）**：
+- ⏳ PUCCH format 0/1（ZC 序列选择）、format 3/4（DFT-s-OFDM + 正交覆盖码）
+- ⏳ UCI 分段路径（A≥360）、PRACH 限制集（高速）
+- ⏳ PDCCH REG 交织（32 列子块交织器）与 PDCCH DM-RS 精确 c_init
+- ⏳ Polar SCL 译码（当前 SC，约 0.5~1 dB 潜力）
 
 ---
 
