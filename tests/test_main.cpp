@@ -27,6 +27,7 @@
 #include "phy/nr/ofdm.h"
 #include "phy/lte/ofdm.h"
 #include "phy/lte/pdsch.h"
+#include "phy/lte/ul.h"
 #include "phy/nr/pbch.h"
 #include "phy/nr/pdcch.h"
 #include "phy/nr/prach.h"
@@ -1693,6 +1694,68 @@ TEST(lte_pdsch_re_map_excludes_crs_and_control) {
     prev = i;
   }
   CHECK(ok);
+}
+
+TEST(lte_ul_sequence_matches_matlab) {
+  // Validates the ZC base sequence + cyclic shift using the u/v/n_cs that ltePUSCHDRS
+  // reports. The hopping PATTERN derivation (how u/v/n_cs evolve) is verified separately /
+  // documented as not implemented.
+  std::ifstream f("tools/data/lte_ref/lte_pusch_dmrs_ref.txt");
+  CHECK(f.good());
+  int cases = 0;
+  std::string head;
+  while (std::getline(f, head)) {
+    if (head.empty()) continue;
+    int nid = 0, cs = 0, nrb = 0, prb0 = 0, n = 0;
+    char hop[16] = {0};
+    std::sscanf(head.c_str(), "%d %d %d %d %15s %d", &nid, &cs, &nrb, &prb0, hop, &n);
+    std::string alphaS, uS, vS, qS, ncsS, reS, imS;
+    std::getline(f, alphaS);
+    std::getline(f, uS);
+    std::getline(f, vS);
+    std::getline(f, qS);
+    std::getline(f, ncsS);
+    std::getline(f, reS);
+    std::getline(f, imS);
+    (void)cs; (void)prb0; (void)alphaS;
+
+    std::vector<int> u, v, q, ncs, re, im;
+    auto parse = [](const std::string& s, std::vector<int>& o) {
+      std::istringstream iss(s);
+      int x;
+      while (iss >> x) o.push_back(x);
+    };
+    parse(uS, u); parse(vS, v); parse(qS, q); parse(ncsS, ncs); parse(reS, re); parse(imS, im);
+
+    const int Msc = 12 * nrb;
+    int mism = 0;
+    for (int slot = 0; slot < 2; ++slot) {
+      cvec seq;
+      int qq = 0, nzc = 0;
+      phy::lte::lte_ul_sequence(Msc, u[static_cast<std::size_t>(slot)], v[static_cast<std::size_t>(slot)],
+                                ncs[static_cast<std::size_t>(slot)], seq, &qq, &nzc);
+      if (qq != q[static_cast<std::size_t>(slot)]) ++mism;
+      for (int i = 0; i < Msc; ++i) {
+        const int off = slot * Msc + i;
+        const double dr = seq[static_cast<std::size_t>(i)].real() - static_cast<double>(re[static_cast<std::size_t>(off)]) / 1e6;
+        const double di = seq[static_cast<std::size_t>(i)].imag() - static_cast<double>(im[static_cast<std::size_t>(off)]) / 1e6;
+        if (std::fabs(dr) > 3e-6 || std::fabs(di) > 3e-6) ++mism;
+      }
+    }
+    if (mism) std::printf("    [lte_ul_seq nid=%d cs=%d nrb=%d %s] %d mismatches\n", nid, cs, nrb, hop, mism);
+    CHECK(mism == 0);
+    ++cases;
+  }
+  CHECK(cases >= 6);
+}
+
+TEST(lte_scfdma_nfft_mapping) {
+  CHECK(phy::lte::lte_scfdma_nfft(6) == 128);
+  CHECK(phy::lte::lte_scfdma_nfft(15) == 256);
+  CHECK(phy::lte::lte_scfdma_nfft(25) == 512);
+  CHECK(phy::lte::lte_scfdma_nfft(50) == 1024);
+  CHECK(phy::lte::lte_scfdma_nfft(75) == 2048);
+  CHECK(phy::lte::lte_scfdma_nfft(100) == 2048);
 }
 
 int main() {

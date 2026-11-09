@@ -1,0 +1,4 @@
+src\lte\ul.cpp: In function 'void phy::lte::lte_pusch_dmrs(const LtePuschConfig&, int, int, phy::cvec&, std::vector<PuschDmrsSlotInfo>&)':
+src\lte\ul.cpp:104:27: error: 'class phy::nr::GoldSequence' has no member named 'peek_seq_bit'
+  104 |     if (useSeqHop) v = gh.peek_seq_bit();
+      |                           ^~~~~~~~~~~~

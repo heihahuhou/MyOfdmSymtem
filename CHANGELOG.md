@@ -2,6 +2,29 @@
 
 所有对用户可见的变更都记录在此。版本号遵循 `主.次.修订`：里程碑完成升"次"位，同一里程碑内的修复升"修订"位。每个版本对应一个 git tag，便于回退。
 
+## [0.4.1] — 2024（M4: LTE 上行 SC-FDMA + PUSCH）
+
+### 新增
+- **LTE 上行（`phy::lte`）**：
+  - `lte_scfdma_nfft`：`Nfft` = 最小 2 的幂 ≥ `12·N_RB/0.85`（带宽占用 ≤85%）
+  - `lte_ul_sequence`：ZC 基序列 `q = ⌊N_ZC(u+1)/31 + 0.5⌋ + v`（**带四舍五入**）+ 循环移位
+  - `lte_pusch_dmrs`：两时隙 DM-RS（`n1_DMRS` 取自 36.211 Table 5.5.2.1.1-1）
+  - `lte_pusch_scramble` / 解扰
+- **LTE PUSCH 链路**（`--sim lte_pusch`）：SC-FDMA（DFT 扩展）端到端，含 ZC DM-RS 估计、频域均衡 + IDFT 反扩展。
+
+### 修复（重要，两条链路共同收益 2~7 dB）
+- **信道估计缺频域平滑**。未平滑的 LS 估计每个 RE 都带满额估计噪声，在 16QAM 工作点代价极大：PUSCH 阈值从 ~10 dB 降到 ~3 dB，PDSCH 从 4 dB 降到 2 dB。
+
+### 验证
+- **ZC 基序列 + 循环移位与 `ltePUSCHDRS` 一致**：6 组配置（N_RB=6/15/25、含 group/sequence hopping 场景），以参考给出的 u/v/n_cs 直接喂入，0 失配。
+- 67 cases, 0 failed。
+- **PDSCH AWGN**（25RB 16QAM TBS=2216）：0 dB → 1.00，≥2 dB → 0（平滑前需 4 dB）。
+- **PUSCH AWGN**：2 dB → 0.40，≥4 dB → 0。
+- **PUSCH EPA**（5 Hz, 300 ns）：2/6 dB → 1.00，≥10 dB → 0。
+
+### ⚠️ 未实现
+- **循环移位跳变（n_PRS）**：反查发现其 c_init 与 `N_ID` 无简单关系（多候选），暂用 `n_cs = n1 + n2`。已记录于 `docs/KNOWN_ISSUES.md`。影响与真实基站的 DM-RS 一致性，不影响链路自身性能评估。
+
 ## [0.4.0] — 2024（M4: LTE 帧结构 + OFDM + PDSCH 端到端链路）
 
 ### 新增

@@ -15,6 +15,7 @@
 #include "phy/coding/turbo.h"
 #include "phy/common/mathx.h"
 #include "phy/common/random.h"
+#include "phy/est/channel_estimation.h"
 #include "phy/lte/ofdm.h"
 #include "phy/lte/pdsch.h"
 #include "phy/nr/modulation.h"
@@ -150,7 +151,10 @@ SweepResult run_lte_pdsch_sweep(const LtePdschConfig& cfg, bool verbose) {
       for (int l = 0; l < n_sym; ++l) {
         if (ks[static_cast<std::size_t>(l)].empty()) continue;
         estSymbols.push_back(l);
-        interp_symbol(ks[static_cast<std::size_t>(l)], hs[static_cast<std::size_t>(l)], n_sc, h_sym[static_cast<std::size_t>(l)]);
+        // smooth the noisy per-pilot LS estimates before interpolating (several dB)
+        cvec smoothed;
+        est::moving_average_frequency(hs[static_cast<std::size_t>(l)], 5, smoothed);
+        interp_symbol(ks[static_cast<std::size_t>(l)], smoothed, n_sc, h_sym[static_cast<std::size_t>(l)]);
       }
       // symbols without CRS inherit the nearest estimated symbol
       for (int l = 0; l < n_sym; ++l) {
