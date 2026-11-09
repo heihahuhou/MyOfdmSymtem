@@ -31,4 +31,13 @@ struct CellIdResult {
 // (complex) for the PSS and SSS symbols. Returns the best (N_ID1, N_ID2).
 CellIdResult ssb_detect_cell_id(const cvec& pss_rx, const cvec& sss_rx);
 
+// PBCH RE indices within a 240x4 SSB grid. Linear 0-based index = symbol*240 + subcarrier.
+// data_idx has 432 entries (ordered as the PBCH modulation symbols are mapped), dmrs_idx
+// has 144 entries (ordered as the PBCH DM-RS symbols are mapped).
+void pbch_re_indices(int ncellid, std::vector<int>& data_idx, std::vector<int>& dmrs_idx);
+
+// Build a complete SS/PBCH block into a 240-subcarrier, 4-symbol grid:
+// PSS (sym 0), SSS (sym 2), PBCH data (432 QPSK symbols from pbch_sym) and PBCH DM-RS.
+void ssb_build(int ncellid, int ibar_ssb, const cvec& pbch_sym, const cvec& dmrs_sym, OfdmGrid& grid);
+
 }  // namespace phy::nr

@@ -29,6 +29,9 @@ void bch_encode(const std::uint8_t* mib24, int sfn, int hrf, int Lssb, int idx_o
 // PBCH scrambling of the 864 coded bits (in place), 38.211 7.3.3.1.
 void pbch_scramble(bvec& bits864, int ncellid, int v);
 
+// Descramble PBCH LLRs (sign flip where the scrambling sequence is 1).
+void pbch_descramble_llr(fvec& llr, int ncellid, int v);
+
 // Decode: 864 LLRs -> CRC check -> 24-bit MIB (+ the 32-bit payload in aBar32).
 // Returns false if the CRC24C check fails.
 bool bch_decode(const float* llr864, int Lssb, int ncellid, bvec& aBar32, bvec& mib24);

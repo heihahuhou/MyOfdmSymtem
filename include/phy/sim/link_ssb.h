@@ -21,4 +21,20 @@ struct SsbSearchConfig : LinkConfig {
 // errors = failed cell-ID detections, bits = number of trials.
 SweepResult run_ssb_search_sweep(const SsbSearchConfig& cfg, bool verbose = true);
 
+// Full SS/PBCH block link: BCH-encoded MIB -> PBCH (+DMRS) + PSS/SSS -> channel ->
+// cell search -> PBCH estimation/equalization -> MIB decode. Reports MIB decode failures.
+struct SsbFullConfig : LinkConfig {
+  int ncellid{499};
+  int ibar_ssb{0};   // I_SSB (0..7), also seeds the PBCH DM-RS scrambling
+  int sfn{100};
+  int hrf{0};
+  int Lssb{8};
+  int kssb{0};
+  std::string channel{"awgn"};
+  double doppler_hz{5.0};
+  double delay_spread_ns{100.0};
+};
+
+SweepResult run_ssb_full_sweep(const SsbFullConfig& cfg, bool verbose = true);
+
 }  // namespace phy::sim

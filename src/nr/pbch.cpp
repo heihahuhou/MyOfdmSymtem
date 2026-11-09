@@ -132,6 +132,13 @@ void pbch_scramble(bvec& bits864, int ncellid, int v) {
   for (std::size_t i = 0; i < bits864.size(); ++i) bits864[i] ^= seq[i];
 }
 
+void pbch_descramble_llr(fvec& llr, int ncellid, int v) {
+  bvec seq;
+  pbch_prbs(ncellid, v, static_cast<int>(llr.size()), seq);
+  for (std::size_t i = 0; i < llr.size(); ++i)
+    if (seq[i]) llr[i] = -llr[i];
+}
+
 bool bch_decode(const float* llr864, int Lssb, int ncellid, bvec& aBar32, bvec& mib24) {
   bvec dec56;
   coding::polar_decode_sc(llr864, kPolarK, kPolarE, 9, true, dec56);

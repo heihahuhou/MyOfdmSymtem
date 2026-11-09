@@ -778,6 +778,7 @@ TEST(polar_encode_decode_roundtrip) {
       coding::polar_decode_sc(llr.data(), tc.K, tc.E, 9, true, dec);
       int errs = 0;
       for (int i = 0; i < tc.K; ++i) errs += (dec[static_cast<std::size_t>(i)] != msg[static_cast<std::size_t>(i)]);
+      if (errs) std::printf("    [polar K%d E%d nv%.2f] errs=%d/%d\n", tc.K, tc.E, tc.noise_var, errs, tc.K);
       CHECK(errs == 0);
     }
   }
@@ -1087,6 +1088,41 @@ TEST(bch_payload_matches_matlab_reference) {
     if (mism) std::printf("    [%s] %d/32 payload bits mismatch\n", fname, mism);
     CHECK(mism == 0);
   }
+}
+
+TEST(ssb_pbch_baseband_chain) {
+  // Isolate the PBCH bit chain (no OFDM, no channel estimation): BCH encode -> scramble ->
+  // QPSK -> AWGN -> LLR -> descramble -> decode. Rate 0.065 Polar should work far below 0 dB.
+  rnd::Rng rng(4711);
+  const int ncellid = 499;
+  const int ibar = 3;
+  const int Lssb = 8;
+  const int v = ibar % 8;
+  const float noise_var = 1.0f;  // 0 dB per coded RE
+  const float sigma = std::sqrt(noise_var * 0.5f);
+  int fails = 0;
+  const int trials = 20;
+  for (int t = 0; t < trials; ++t) {
+    bvec mib;
+    rng.random_bits(mib, 24);
+    bvec coded;
+    nr::bch_encode(mib.data(), 100, 0, Lssb, 0, ncellid, coded);
+    nr::pbch_scramble(coded, ncellid, v);
+
+    cvec sym(432);
+    nr::qam_modulate(coded, 432, nr::Qam::kQPSK, sym.data());
+    for (auto& s : sym) s += cf(sigma * rng.gauss(), sigma * rng.gauss());
+
+    std::vector<float> llr(864);
+    nr::qam_llr(sym.data(), 432, nr::Qam::kQPSK, noise_var, llr.data(), nr::BitOrder::kBlockI);
+    nr::pbch_descramble_llr(llr, ncellid, v);
+
+    bvec aBar, mib_out;
+    const bool ok = nr::bch_decode(llr.data(), Lssb, ncellid, aBar, mib_out);
+    if (!ok || mib_out != mib) ++fails;
+  }
+  if (fails) std::printf("    [pbch baseband 0dB] %d/%d MIB failures\n", fails, trials);
+  CHECK(fails == 0);
 }
 
 int main() {

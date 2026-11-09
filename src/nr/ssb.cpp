@@ -104,4 +104,51 @@ CellIdResult ssb_detect_cell_id(const cvec& pss_rx, const cvec& sss_rx) {
   return r;
 }
 
+void pbch_re_indices(int ncellid, std::vector<int>& data_idx, std::vector<int>& dmrs_idx) {
+  constexpr int K = 240;
+  // 144 group starts (0-based linear index = symbol*240 + subcarrier), TS 38.211 7.4.3.1
+  std::vector<int> starts;
+  starts.reserve(144);
+  for (int i = 0; i <= 236; i += 4) starts.push_back(1 * K + i);            // symbol 1
+  for (int i = 0; i <= 44; i += 4) starts.push_back(2 * K + i);             // symbol 2 (low)
+  for (int i = 192; i <= 236; i += 4) starts.push_back(2 * K + i);          // symbol 2 (high)
+  for (int i = 0; i <= 236; i += 4) starts.push_back(3 * K + i);            // symbol 3
+  // note: loop order above is per-symbol in ascending k; MATLAB order is the same
+
+  const int v = ncellid % 4;
+  dmrs_idx.resize(starts.size());
+  for (std::size_t i = 0; i < starts.size(); ++i) dmrs_idx[i] = starts[i] + v;
+
+  // PBCH data: the 3 other positions in each group, ordered offset-major (as MATLAB ind(:))
+  data_idx.clear();
+  data_idx.reserve(starts.size() * 3);
+  for (int off = 0; off < 4; ++off) {
+    if (off == v) continue;
+    for (int s : starts) data_idx.push_back(s + off);
+  }
+}
+
+void ssb_build(int ncellid, int ibar_ssb, const cvec& pbch_sym, const cvec& dmrs_sym, OfdmGrid& grid) {
+  constexpr int K = 240;
+  grid.resize(4, K);
+  for (auto& v : grid.data) v = cf(0.f, 0.f);
+
+  // PSS / SSS
+  ssb_place_pss_sss(ncellid, grid, 0, 56);
+
+  std::vector<int> data_idx, dmrs_idx;
+  pbch_re_indices(ncellid, data_idx, dmrs_idx);
+  if (pbch_sym.size() != data_idx.size()) throw std::runtime_error("ssb_build: pbch symbol count mismatch");
+  if (dmrs_sym.size() != dmrs_idx.size()) throw std::runtime_error("ssb_build: dmrs symbol count mismatch");
+
+  for (std::size_t i = 0; i < data_idx.size(); ++i) {
+    const int sym = data_idx[i] / K, sc = data_idx[i] % K;
+    grid.at(sym, sc) = pbch_sym[i];
+  }
+  for (std::size_t i = 0; i < dmrs_idx.size(); ++i) {
+    const int sym = dmrs_idx[i] / K, sc = dmrs_idx[i] % K;
+    grid.at(sym, sc) = dmrs_sym[i];
+  }
+}
+
 }  // namespace phy::nr
