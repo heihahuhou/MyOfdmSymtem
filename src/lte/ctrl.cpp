@@ -137,7 +137,12 @@ void lte_pbch_indices(int n_rb, int n_cell_id, bool extended_cp, std::vector<int
 }
 
 void lte_phich(int n_group, int n_seq, int hi, int n_cell_id, int ns, cvec& symbols) {
-  if (n_group != 0) throw std::runtime_error("lte_phich: only PHICH group 0 is implemented");
+  // The 12 PHICH symbols depend only on (n_seq, hi, N_ID, n_s): the GROUP INDEX does NOT
+  // change them, it only selects which 3 REGs carry them. Verified against ltePHICH at
+  // 50 RB (2 groups): group 0's and group 1's symbol blocks are identical for the same
+  // (n_seq, hi). Earlier "group 1 doesn't match" was an artefact of testing at 25 RB, where
+  // ltePHICHInfo reports NGroups = 1 so group 1 does not exist.
+  (void)n_group;
   if (n_seq < 0 || n_seq > 3) throw std::runtime_error("lte_phich: n_seq must be 0..3");
 
   // TS 36.211 6.9.3 orthogonal sequences (length 4, normal CP), indexed by n_orth

@@ -39,12 +39,12 @@ bool lte_bch_decode(const float* llr1920, int n_ports, bvec& mib24);
 // CRC16 mask applied to the PBCH parity bits for a given antenna-port count.
 std::uint16_t lte_bch_crc_mask(int n_ports);
 
-// PHICH symbol generation for PHICH group 0 (TS 36.211 6.9): HI bit -> 3 repetitions ->
-// scrambling -> BPSK -> orthogonal spreading (length 4). Returns 12 QPSK-like symbols.
+// PHICH symbol generation (TS 36.211 6.9): HI bit -> 3 repetitions -> scrambling -> BPSK ->
+// orthogonal spreading (length 4). Returns 12 QPSK-like symbols.
 //
-// NOTE: only n_group == 0 is supported. Group indices > 0 involve the resource-group
-// alignment / frequency-hopping rules of 36.211 6.9.5, which are not implemented (see
-// docs/KNOWN_ISSUES.md). Throws for n_group != 0 rather than returning a wrong sequence.
+// The 12 symbols depend only on (n_seq, hi, N_ID, n_s); the group index selects which 3 REGs
+// carry them but does not alter the symbols themselves (verified against ltePHICH at 50 RB
+// where two groups exist).
 void lte_phich(int n_group, int n_seq, int hi, int n_cell_id, int ns, cvec& symbols);
 
 // PBCH resource elements (TS 36.211 6.6.4): the 240 REs of the centre 72 subcarriers in the

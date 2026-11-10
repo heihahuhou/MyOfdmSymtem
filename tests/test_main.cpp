@@ -2018,6 +2018,50 @@ TEST(lte_prach_format_and_detection) {
   }
 }
 
+TEST(lte_phich_all_groups_match_matlab) {
+  // 50 RB has NGroups = 2, so this exercises a non-zero group index. The 12 symbols differ
+  // only by their position in the combined block, not in content.
+  std::ifstream f("tools/data/lte_ref/lte_phich2_ref.txt");
+  CHECK(f.good());
+  int cases = 0;
+  std::string head, reStr, imStr;
+  while (std::getline(f, head)) {
+    if (head.empty()) continue;
+    int g = 0, s = 0, hi = 0, n = 0;
+    std::sscanf(head.c_str(), "%d %d %d %d", &g, &s, &hi, &n);
+    if (!std::getline(f, reStr)) break;
+    if (!std::getline(f, imStr)) break;
+
+    std::vector<int> refRe, refIm;
+    auto parse = [](const std::string& str, std::vector<int>& o) {
+      std::istringstream iss(str);
+      int v;
+      while (iss >> v) o.push_back(v);
+    };
+    parse(reStr, refRe);
+    parse(imStr, refIm);
+
+    cvec sym;
+    phy::lte::lte_phich(g, s, hi, 42, 0, sym);
+    CHECK(static_cast<int>(sym.size()) == 12);
+
+    // the combined block holds 12 symbols per group; group g's block starts at 12*g
+    const int base = 12 * g;
+    int mism = 0;
+    for (int i = 0; i < 12; ++i) {
+      const int off = base + i;
+      if (off >= static_cast<int>(refRe.size())) { ++mism; continue; }
+      const double dr = sym[static_cast<std::size_t>(i)].real() - refRe[static_cast<std::size_t>(off)] / 1e6;
+      const double di = sym[static_cast<std::size_t>(i)].imag() - refIm[static_cast<std::size_t>(off)] / 1e6;
+      if (std::fabs(dr) > 3e-6 || std::fabs(di) > 3e-6) ++mism;
+    }
+    if (mism) std::printf("    [lte_phich2 g=%d s=%d hi=%d] %d/12 differ\n", g, s, hi, mism);
+    CHECK(mism == 0);
+    ++cases;
+  }
+  CHECK(cases >= 4);
+}
+
 int main() {
   std::printf("PHYSim unit tests\n-----------------\n");
   std::fflush(stdout);
