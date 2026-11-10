@@ -33,12 +33,13 @@ void lte_pucch1(int n_cell_id, int n_subframe, int n1_pucch, const std::vector<i
   if (ack.size() > 2) throw std::runtime_error("lte_pucch1: at most 2 ACK bits");
   const int u = n_cell_id % 30;
 
-  // LIMITATION: the slot-1 resource index is not derived here. ltePUCCH1 reports
-  // NResourceIdx = [n1(slot0), n1(slot1)] and the two DIFFER because of intra-subframe
-  // frequency hopping (36.211 5.4.1.2): observed [0,2], [5,17], [20,25]. Using n1_pucch for
-  // both slots reproduces the reference exactly when the two happen to be congruent mod 12
-  // (e.g. ridx=5 -> 17 mod 12 == 5 mod 12, 0/96 mismatch); otherwise the second slot's
-  // cyclic shift is wrong. See docs/KNOWN_ISSUES.md.
+  // Intra-subframe resource-index hopping (36.211 5.4.1.2). Recovered from ltePUCCH1's
+  // NResourceIdx over ridx 0..23: n1(slot1) = (2 + 3*n1) mod 37. The same mapping is
+  // reported for NULRB = 25 and 50, so it does not depend on the bandwidth here. (The
+  // earlier "group 0 only" style of shortcut is avoided: using n1 for both slots happened
+  // to work for ridx=5 because 17 mod 12 == 5 mod 12.)
+  const int n1_slot[2] = {n1_pucch, (2 + 3 * n1_pucch) % 37};
+
   int orth0 = 0, orth1 = 0, scr0 = 0, scr1 = 0;
   lte_pucch1_resource_map(n1_pucch, orth0, orth1, scr0, scr1);
   const int orth[2] = {orth0, orth1};
@@ -69,7 +70,7 @@ void lte_pucch1(int n_cell_id, int n_subframe, int n1_pucch, const std::vector<i
       const int base = 8 * kSymbolsPerSlot * slot + 8 * l;
       int ncsCell = 0;
       for (int i = 0; i < 8; ++i) ncsCell += (c[static_cast<std::size_t>(base + i)] << i);
-      const int ncs = (n1_pucch + ncsCell) % 12;
+      const int ncs = (n1_slot[slot] + ncsCell) % 12;
       local.n_cs[slot][k] = ncs;
       const double alpha = 2.0 * kPiD * static_cast<double>(ncs) / 12.0;
 

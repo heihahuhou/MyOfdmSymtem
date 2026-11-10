@@ -29,6 +29,7 @@
 #include "phy/lte/ctrl.h"
 #include "phy/lte/pdsch.h"
 #include "phy/lte/prach.h"
+#include "phy/lte/pucch.h"
 #include "phy/lte/ul.h"
 #include "phy/nr/pbch.h"
 #include "phy/nr/pdcch.h"
@@ -2060,6 +2061,46 @@ TEST(lte_phich_all_groups_match_matlab) {
     ++cases;
   }
   CHECK(cases >= 4);
+}
+
+TEST(lte_pucch1_matches_matlab) {
+  std::ifstream f("tools/data/lte_ref/lte_pucch1_ref.txt");
+  CHECK(f.good());
+  int cases = 0;
+  std::string head, reStr, imStr;
+  while (std::getline(f, head)) {
+    if (head.empty()) continue;
+    int nid = 0, ridx = 0, ack = 0, n = 0;
+    std::sscanf(head.c_str(), "%d %d %d %d", &nid, &ridx, &ack, &n);
+    if (!std::getline(f, reStr)) break;
+    if (!std::getline(f, imStr)) break;
+
+    std::vector<int> refRe, refIm;
+    auto parse = [](const std::string& s, std::vector<int>& o) {
+      std::istringstream iss(s);
+      int v;
+      while (iss >> v) o.push_back(v);
+    };
+    parse(reStr, refRe);
+    parse(imStr, refIm);
+
+    std::vector<int> ackBits{ack};
+    cvec sym;
+    phy::lte::Pucch1Info info;
+    phy::lte::lte_pucch1(nid, 0, ridx, ackBits, sym, &info);
+    CHECK(static_cast<int>(sym.size()) == n);
+
+    int mism = 0;
+    for (int i = 0; i < n && i < static_cast<int>(sym.size()); ++i) {
+      const double dr = sym[static_cast<std::size_t>(i)].real() - refRe[static_cast<std::size_t>(i)] / 1e6;
+      const double di = sym[static_cast<std::size_t>(i)].imag() - refIm[static_cast<std::size_t>(i)] / 1e6;
+      if (std::fabs(dr) > 3e-6 || std::fabs(di) > 3e-6) ++mism;
+    }
+    if (mism) std::printf("    [lte_pucch1 nid=%d ridx=%d] %d/%d differ\n", nid, ridx, mism, n);
+    CHECK(mism == 0);
+    ++cases;
+  }
+  CHECK(cases >= 9);
 }
 
 int main() {
