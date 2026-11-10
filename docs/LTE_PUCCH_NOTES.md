@@ -59,15 +59,35 @@ alpha(sym) = 2π · n_cs(sym) / 12
 - `ScrambSeq`：每时隙 1 个值（1 或 1i）
 - `NResourceIdx`：每时隙 1 个（与 ridx 相关：ridx=3 → [3, 11]）
 
-**仍未确定**：`NCellCyclicShift` 这 8 个值的伪随机来源。已排查：
-- c_init ∈ [0,200) × 固定 8 比特步进：无匹配
-- c_init ∈ [0,700) × 起始偏移 0..120 × 步进 {8, 56}：**全无匹配**
+**仍未确定**：~~`NCellCyclicShift` 的伪随机来源~~ **已解决（见下）**。
 
-说明它的比特索引或 c_init 结构又与我假设的不同（可能是 36.211 5.4.1.1 里带 `N_symb` 的更复杂索引，或 c_init 与 `n_oc` 有关）。
+### ✅ 已解决：`NCellCyclicShift` 的伪随机来源
 
-**已确定**：
-- `u = N_ID mod 30`（SeqGroup 两时隙相同，hopping 关闭）；`v = 0`
-- `OrthSeqIdx` 与 `ScrambSeq` 只依赖 resource index，与 N_ID 无关
+**`c_init = N_ID`**（36.211 5.4.1.1），比特索引为 `8·N_symb·n_s + 8·l`（N_symb = 7），其中
+`l` 取 **PUCCH format 1 的数据符号位置 {0, 1, 5, 6}**（常规 CP 下 DMRS 占 2、3、4）。
+
+以 N_ID=42、subframe 0 验证，8 个值**全部精确匹配**：
+
+```
+cinit=42:
+  [0]=90/90   [1]=232/232  [2]=160/160  [3]=193/193
+  [4]=18/18   [5]=63/63    [6]=63/63    [7]=189/189   mism=0
+cinit=44（对照）: mism=8
+cinit=0  （对照）: mism=8
+```
+
+**至此 PUCCH format 1a/1b 的全部参数来源都已确定**：
+
+| 要素 | 来源 |
+|---|---|
+| 循环移位 `alpha` | `n_cs = (NResourceIdx[slot] + n_cs_cell) mod 12` |
+| 单元特定跳变 `n_cs_cell` | `c_init = N_ID`，索引 `8·7·n_s + 8·l`，l ∈ {0,1,5,6} |
+| 正交覆盖 `w` | `info.OrthSeq`（4×2 矩阵），索引来自 `OrthSeqIdx` |
+| 加扰 | `info.ScrambSeq`（每时隙 1 个值） |
+| 基序列 `u, v` | `u = N_ID mod 30`，`v = 0` |
+
+**唯一剩余障碍**：`M_sc = 12` 时（1 RB），36.211 5.5.1.2 规定基序列取自 **Table 5.5.1.2-1**
+（30 条长度 12 的固定序列），而不是 ZC 公式。需要这张表才能完成实现。
 
 参考数据：
 - `tools/data/lte_ref/lte_pucch1_ref.txt`（N_ID ∈ {0,42,500} × ridx ∈ {0,5,20}，96 符号 × 实/虚）
@@ -77,7 +97,7 @@ alpha(sym) = 2π · n_cs(sym) / 12
 
 ## 待办
 
-1. 确定 `NCellCyclicShift` 的伪随机来源（36.211 5.4.1.1）—— 这是最后一块拼图
+1. 取 36.211 Table 5.5.1.2-1（M=12 的 30 条基序列）—— **最后一块**
 2. 确认正交码表（Table 5.4.1-2，长度 4）与 `OrthSeqIdx` 的对应
 3. 实现 `lte_pucch1` + 与参考逐符号对照
 4. 扩展 format 2（CSI，20 比特编码）与 format 3
