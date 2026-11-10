@@ -95,9 +95,30 @@ cinit=0  （对照）: mism=8
 
 ---
 
-## 待办
+## 实现状态（`src/lte/pucch.cpp`）
 
-1. 取 36.211 Table 5.5.1.2-1（M=12 的 30 条基序列）—— **最后一块**
-2. 确认正交码表（Table 5.4.1-2，长度 4）与 `OrthSeqIdx` 的对应
-3. 实现 `lte_pucch1` + 与参考逐符号对照
-4. 扩展 format 2（CSI，20 比特编码）与 format 3
+`phy::lte::lte_pucch1()` 已实现 format 1/1a/1b 的完整符号生成：
+- 基序列：30 条长度 12 的表（`tools/gen_lte_pucch_base.m` 从 `ltePUCCH1DRS` 提取，生成
+  `include/phy/lte/pucch_base_table.h`）
+- 循环移位：`n_cs = (n1 + n_cs_cell) mod 12`，`c_init = N_ID`，索引 `8·7·n_s + 8·l`
+- 正交覆盖：Table 5.4.1-2 的长度 4 序列
+- 加扰相位、d(0) 的 BPSK/QPSK 映射
+
+**验证结果**：`ridx = 5` 在 N_ID ∈ {0, 42, 500} 三组上 **0/96 完全匹配**。
+
+### ⚠️ 剩余：时隙间频率跳变
+
+`ltePUCCH1` 的 `NResourceIdx` 两时隙**不同**（36.211 5.4.1.2 的子帧内跳频）：
+
+| n1_pucch | NResourceIdx |
+|---|---|
+| 0 | [0, 2] |
+| 5 | [5, 17] |
+| 20 | [20, 25] |
+
+我的实现两个时隙都用 `n1_pucch`。这在前两者 mod 12 相等时恰好正确
+（`17 mod 12 == 5 mod 12` → ridx=5 完美），否则时隙 1 的循环移位就错了
+（ridx=0 → 40/96 失配，ridx=20 → 44/96 失配）。
+
+**下一步**：实现 36.211 5.4.1.2 的资源索引跳频公式（依赖 `N_RB^UL` 与 PUCCH 区域配置）。
+
