@@ -19,38 +19,43 @@
 ## 已实测的推导参数
 
 用 `ltePUCCH1(ue, chs, ack)` 的第二返回值可直接读出：
-`SeqGroup` / `SeqIdx` / `NResourceIdx` / `OrthSeqIdx` / `ScrambSeq`。
+`Alpha` / `SeqGroup` / `SeqIdx` / `NResourceIdx` / `NCellCyclicShift` / `OrthSeqIdx` /
+`OrthSeq` / `ScrambSeq`。
 
-| N_ID | ridx | SeqGroup | SeqIdx | NResourceIdx | OrthSeqIdx | ScrambSeq |
-|---|---|---|---|---|---|---|
-| 0 | 0 | [0,0] | [0,0] | [0,2] | [0,0] | [1, 1] |
-| 0 | 5 | [0,0] | [0,0] | [5,17] | [0,1] | [1i, 1i] |
-| 0 | 20 | [0,0] | [0,0] | [20,25] | [1,2] | [1, 1i] |
-| 42 | 0 | [12,12] | [0,0] | [0,2] | [0,0] | [1, 1] |
-| 42 | 5 | [12,12] | [0,0] | [5,17] | [0,1] | [1i, 1i] |
-| 42 | 20 | [12,20] | [0,0] | [20,25] | [1,2] | [1, 1i] |
-| 500 | 0 | [20,20] | [0,0] | [0,2] | [0,0] | [1, 1] |
-| 500 | 5 | [20,20] | [0,0] | [5,17] | [0,1] | [1i, 1i] |
-| 500 | 20 | [20,20] | [0,0] | [20,25] | [1,2] | [1, 1i] |
+### 从 144 条抽样（DeltaShift ∈ {1,2,3} × ridx ∈ 0..47）得到的规律
+
+DeltaShift=1 时的实测（`orth` = OrthSeqIdx 两时隙，`scr` = ScrambSeq 相位，0 表示 1+0i、1 表示 0+1i）：
+
+```
+ridx   0..3     orth=[0,0]  scr=[0,0]/[1,1] 交替
+ridx   4..7     orth=[0,1]  scr=[0,0]/[1,1] 交替
+ridx   8..11    orth=[0,2]  scr=[0,0]/[1,1] 交替
+ridx  12..15    orth=[1,0]  scr=[0,1]/[1,0] 交替
+```
+
+由此归纳（DeltaShift=1）：
+- `n_cs = (n1_pucch × DeltaShift) mod 12`
+- `orth[0] = floor(n1_pucch / 12) mod 3`（时隙 0 的正交码）
+- `orth[1] = floor(n1_pucch / 4) mod 3`（时隙 1 的正交码）
+- 加扰相位随时隙与 ridx 奇偶变化，规律待确认
 
 **已确定**：
-- `u = N_ID mod 30`（SeqGroup 在两时隙相同，因为 hopp ing 关闭）；`v = 0`
-- `OrthSeqIdx` 只依赖 `ridx`：0→[0,0]，5→[0,1]，20→[1,2]
-- `ScrambSeq` 只依赖 `ridx`：0→[1,1]，5→[1i,1i]，20→[1,1i]
-- `NResourceIdx[0] = ridx`；`NResourceIdx[1]` 为 2/17/25（含义待定）
+- `u = N_ID mod 30`（SeqGroup 两时隙相同，hopping 关闭）；`v = 0`
+- `OrthSeqIdx` 与 `ScrambSeq` 只依赖 resource index，与 N_ID 无关
 
-**未确定**：`ridx → (n_cs, n_oc)` 的完整映射。观察到的线索：
-- DeltaShift=1 时，`n_oc` 的取值随 ridx 每 5 个变化一次（0→0，5→1，20→2）
-- `ScrambSeq` 在 1 与 1i 之间切换，疑与 `n_oc` 或 `n_cs` 的奇偶有关
+**未确定**：
+- `ScrambSeq` 的逐符号取值（是否每符号一个，以及 c_init）
+- 加扰相位与 `n_cs`/`n_oc` 的确切关系
+
+参考数据：
+- `tools/data/lte_ref/lte_pucch1_ref.txt`（N_ID ∈ {0,42,500} × ridx ∈ {0,5,20}，96 符号 × 实/虚）
+- `tools/data/lte_ref/lte_pucch1_map.txt`（144 行：DeltaShift, ridx, orth0, orth1, scr0, scr1）
 
 ---
 
 ## 待办
 
-1. 用 `ltePUCCH1Info`（若存在）或遍历 `ridx = 0..47` 建立完整映射表
-2. 确认正交码表（36.211 Table 5.4.1-2，长度 4）
-3. 确认加扰序列 `c_init = N_ID`（36.211 5.4.1.1）
-4. 实现 `lte_pucch1` + 与参考逐符号对照
-5. 再扩展 format 2（CSI，20 比特编码）与 format 3
-
-参考数据：`tools/data/lte_ref/lte_pucch1_ref.txt`（N_ID ∈ {0,42,500} × ridx ∈ {0,5,20}，含实部/虚部各 96 值）
+1. 确认 `ScrambSeq` 的逐符号模式与 c_init（36.211 5.4.1.1）
+2. 确认正交码表（Table 5.4.1-2，长度 4）
+3. 实现 `lte_pucch1` + 与参考逐符号对照
+4. 扩展 format 2（CSI，20 比特编码）与 format 3
