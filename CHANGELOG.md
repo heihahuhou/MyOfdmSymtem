@@ -2,6 +2,31 @@
 
 所有对用户可见的变更都记录在此。版本号遵循 `主.次.修订`：里程碑完成升"次"位，同一里程碑内的修复升"修订"位。每个版本对应一个 git tag，便于回退。
 
+## [0.5.2] — 2024（M4: LTE PRACH）
+
+### 新增
+- **LTE 随机接入前导**（`phy::lte`，36.211 5.7）：
+  - `lte_prach_format`：格式 0-4 表（N_ZC = 839/139、波形长度、子帧数），**与 `ltePRACH` 上报的长度逐项对齐**（7680/15360/15360/23040/7680）
+  - `lte_prach_preamble`：ZC 前导 `x_u(n) = exp(-jπu·n(n+1)/N_ZC)` + 循环移位
+  - `lte_prach_detect`：频域相关检测（与 NR PRACH 同一套结构）
+
+### 验证
+- 格式表 5 项与 `ltePRACH` 一致
+- 前导单位功率、检测对 cv ∈ {0,7,30,100} 全部正确
+- 75 cases, 0 failed
+
+### 未实现
+- 逻辑根序列索引表（36.211 Table 5.7.2-4，838 项）与 N_CS 配置表：目前直接给定 ZC 根索引 u，未经逻辑索引查表
+- 前导到 OFDM 栅格的映射（1.25 kHz 子载波间隔、6 RB 带宽）
+
+## [0.5.1] — 2024（M4: PUCCH1 资源映射表）
+
+- 抽样 144 组（DeltaShift 1/2/3 × ridx 0..47），归纳出 `n_cs = (n1×DeltaShift) mod 12`、`orth0 = floor(n1/12) mod 3`、`orth1 = floor(n1/4) mod 3`。未实现，详见 `docs/LTE_PUCCH_NOTES.md`。
+
+## [0.5.0] — 2024（M4: PUCCH 设计笔记）
+
+- 建立 PUCCH 侦察笔记与参考数据。
+
 ## [0.4.10] — 2024（M4: LTE group hopping 缺口解决）
 
 ### 修复

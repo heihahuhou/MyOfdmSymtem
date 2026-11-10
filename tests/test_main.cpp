@@ -28,6 +28,7 @@
 #include "phy/lte/ofdm.h"
 #include "phy/lte/ctrl.h"
 #include "phy/lte/pdsch.h"
+#include "phy/lte/prach.h"
 #include "phy/lte/ul.h"
 #include "phy/nr/pbch.h"
 #include "phy/nr/pdcch.h"
@@ -1984,6 +1985,37 @@ TEST(lte_pbch_indices_matches_matlab) {
     ++cases;
   }
   CHECK(cases >= 4);
+}
+
+TEST(lte_prach_format_and_detection) {
+  // format table (lengths validated against ltePRACH's reported waveform sizes)
+  for (int f = 0; f <= 4; ++f) {
+    const phy::lte::PrachFormatInfo fi = phy::lte::lte_prach_format(f);
+    CHECK(fi.n_zc == (f == 4 ? 139 : 839));
+  }
+  CHECK(phy::lte::lte_prach_format(0).total_samples == 7680);
+  CHECK(phy::lte::lte_prach_format(1).total_samples == 15360);
+  CHECK(phy::lte::lte_prach_format(2).total_samples == 15360);
+  CHECK(phy::lte::lte_prach_format(3).total_samples == 23040);
+  CHECK(phy::lte::lte_prach_format(4).total_samples == 7680);
+
+  // preamble properties and detection
+  const int Nzc = 839;
+  dsp::Fft fft(static_cast<std::size_t>(Nzc));
+  for (int cv : {0, 7, 30, 100}) {
+    cvec pre;
+    phy::lte::lte_prach_preamble(Nzc, 25, cv, pre);
+    CHECK(static_cast<int>(pre.size()) == Nzc);
+    double maxDev = 0;
+    for (const auto& v : pre) maxDev = std::max(maxDev, std::fabs(double(std::abs(v)) - 1.0));
+    CHECK(maxDev < 1e-4);
+
+    std::vector<cf> freq(pre);
+    fft.forward(freq.data());
+    const phy::lte::PrachDetectResult r = phy::lte::lte_prach_detect(Nzc, 25, freq);
+    CHECK(r.detected);
+    CHECK(r.cv == cv);
+  }
 }
 
 int main() {
