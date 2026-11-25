@@ -7,13 +7,16 @@
 - AI-PHY 框架（神经信道估计等，ONNX 推理 + PyTorch 离线训练）。
 - CPU 多核 OpenMP + AVX2/AVX512，零外部依赖即可构建。
 
-## 当前状态：M0 + M1 + M2 完成，M3 进行中
+## 当前状态：M0–M4 主线完成（v0.7.2）
 
 - **M0** 工程骨架：CP-OFDM、QAM、Gold 序列、FFT、AWGN 链路、CSV/JSON/HTML 报告。
 - **M1** DM-RS + 信道估计 + TDL 信道（EPA/EVA/ETU/TDL-A）。
 - **M2** 信道编码族：CRC、LDPC（编/译/速率匹配）、Polar、Turbo、卷积码/Viterbi、码块分段。
-- **M3**（进行中）：NR PDSCH 编码链路（BLER）+ HARQ 软合并；待做 PUSCH/PDCCH/PUCCH/PBCH-SSB/PRACH。
-- **40 个单元测试全绿**，信道编码逐比特对齐 MATLAB（本机 5G/LTE Toolbox 数据提取）。
+- **M3** NR 物理信道：PDSCH（BLER + HARQ）、PUSCH（DFT-s-OFDM）、PDCCH、PUCCH format 2、PBCH/SSB、PRACH。
+- **M4** LTE 全信道：帧结构/CP-OFDM、SC-FDMA、CRS、PDSCH/PUSCH/PDCCH/PCFICH/PBCH/PHICH/PUCCH1/PRACH。
+- **78 个单元测试全绿**，信道编码逐比特对齐 MATLAB（本机 5G/LTE Toolbox 数据提取）。
+
+> 收尾项与技术债见 `docs/STATUS.md` 与 `docs/KNOWN_ISSUES.md`。
 
 ## 构建与运行
 

@@ -22,41 +22,14 @@ namespace phy::sim {
 
 namespace {
 
-// Control-region REG list: groups of 4 consecutive available REs, frequency-first, with the
-// CRS REs removed. Each REG is a vector of 4 linear indices (l*n_sc + k).
-void build_regs(const phy::lte::LteOfdmParams& p, int n_cell_id, int n_pdcch_sym, int n_sc,
-                std::vector<std::vector<int>>& regs) {
-  std::vector<int> crsIdx;
-  cvec crsSym;
-  phy::lte::lte_crs_port0(p, n_cell_id, crsIdx, crsSym);
-  std::vector<char> used(static_cast<std::size_t>(p.n_sym()) * static_cast<std::size_t>(n_sc), 0);
-  for (int i : crsIdx) used[static_cast<std::size_t>(i)] = 1;
-
-  regs.clear();
-  std::vector<int> cur;
-  for (int l = 0; l < n_pdcch_sym; ++l) {
-    for (int k = 0; k < n_sc; ++k) {
-      const int lin = l * n_sc + k;
-      if (used[static_cast<std::size_t>(lin)]) continue;
-      cur.push_back(lin);
-      if (static_cast<int>(cur.size()) == 4) {
-        regs.push_back(cur);
-        cur.clear();
-      }
-    }
-  }
-}
-
-// RE list for `al` CCEs starting at CCE `cce_start` (9 REGs per CCE).
-void cce_re_list(const std::vector<std::vector<int>>& regs, int cce_start, int al, std::vector<int>& re) {
-  re.clear();
-  for (int c = 0; c < al; ++c) {
-    const int cce = cce_start + c;
-    for (int r = 0; r < 9; ++r) {
-      const int reg = cce * 9 + r;
-      for (int idx : regs[static_cast<std::size_t>(reg)]) re.push_back(idx);
-    }
-  }
+// Build the control-region REG list once, then compute the RE list for `al` CCEs starting
+// at CCE `cce_start` via the 36.211 6.8.5 mapping (32-column interleaver + N_cell_id cyclic
+// shift, PCFICH/PHICH REGs excluded). `regs`/`pcfich_regs`/`phich_regs` are filled by the
+// first call; subsequent calls reuse them.
+void cce_re_list(const phy::lte::LteOfdmParams& p, int n_cell_id, int n_pdcch_sym,
+                 std::vector<std::vector<int>>& regs, std::vector<int>& pcfich_regs,
+                 std::vector<int>& phich_regs, int cce_start, int al, std::vector<int>& re) {
+  phy::lte::lte_pdcch_reg_indices(p, n_cell_id, n_pdcch_sym, regs, pcfich_regs, phich_regs, cce_start, al, re);
 }
 
 }  // namespace
@@ -67,8 +40,12 @@ SweepResult run_lte_pdcch_sweep(const LtePdcchConfig& cfg, bool verbose) {
   const int n_sym = p.n_sym();
 
   std::vector<std::vector<int>> regs;
-  build_regs(p, cfg.n_cell_id, cfg.n_pdcch_sym, n_sc, regs);
-  const int total_cces = static_cast<int>(regs.size()) / 9;
+  std::vector<int> pcfich_regs, phich_regs;
+  std::vector<int> dummy_re;
+  phy::lte::lte_pdcch_reg_indices(p, cfg.n_cell_id, cfg.n_pdcch_sym, regs, pcfich_regs, phich_regs, 0, 1, dummy_re);
+  const int n_free_regs = static_cast<int>(regs.size()) - static_cast<int>(pcfich_regs.size()) -
+                          static_cast<int>(phich_regs.size());
+  const int total_cces = n_free_regs / 9;
   if (total_cces < cfg.true_al)
     throw std::runtime_error("lte_pdcch: control region too small for the aggregation level");
 
@@ -119,7 +96,7 @@ SweepResult run_lte_pdcch_sweep(const LtePdcchConfig& cfg, bool verbose) {
       nr::qam_modulate(cw, sym.size(), nr::Qam::kQPSK, sym.data());
 
       std::vector<int> reTrue;
-      cce_re_list(regs, 0, cfg.true_al, reTrue);
+      cce_re_list(p, cfg.n_cell_id, cfg.n_pdcch_sym, regs, pcfich_regs, phich_regs, 0, cfg.true_al, reTrue);
       if (static_cast<int>(reTrue.size()) * 2 != Etrue)
         throw std::runtime_error("lte_pdcch: RE/bit count mismatch");
 
@@ -169,7 +146,7 @@ SweepResult run_lte_pdcch_sweep(const LtePdcchConfig& cfg, bool verbose) {
       for (int al : {1, 2, 4, 8}) {
         if (al > total_cces) continue;
         std::vector<int> re;
-        cce_re_list(regs, 0, al, re);
+        cce_re_list(p, cfg.n_cell_id, cfg.n_pdcch_sym, regs, pcfich_regs, phich_regs, 0, al, re);
         const int E = static_cast<int>(re.size()) * 2;
         std::vector<float> llr(static_cast<std::size_t>(E));
         std::size_t bitpos = 0;

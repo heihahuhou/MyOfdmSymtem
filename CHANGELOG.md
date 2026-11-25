@@ -2,6 +2,41 @@
 
 所有对用户可见的变更都记录在此。版本号遵循 `主.次.修订`：里程碑完成升"次"位，同一里程碑内的修复升"修订"位。每个版本对应一个 git tag，便于回退。
 
+## [0.7.3] — 2026-11-24（M4 收尾：PDCCH REG 映射完全对齐 ✅）
+
+### 新增
+- **`lte_pdcch_reg_indices`**（36.211 §6.8.5 + §6.7.4 + §6.9.5）：完整的控制区 REG 映射。
+  - REG 按 §6.2.4 构建（symbol 0 每 RB 2 个、含 CRS 的 6 子载波窗口；symbol 1+ 每 RB 3 个）。
+  - PCFICH 4 个 REG 用 §6.7.4 精确锚点公式（6 的倍数）。
+  - PHICH 3·N_group 个 REG 用 §6.9.5 精确公式（排除 PCFICH 后计数）。
+  - 32 列子块交织器（Table 5.1.4-2，P(0)=1）+ N_cell_id 循环移位。
+  - `--sim lte_pdcch` 链路改用真实映射（此前为简化连续 CCE→REG）。
+
+### 修复（解开 M4 唯一遗留项）
+- **PCFICH/PHICH 精确位置**：此前的"均匀间隔公式"猜错，根因是三个口径错误——PCFICH 锚点是 6 的倍数（非 v_shift 偏移）、PHICH 在"排除 PCFICH 后"的 REG 列表里计数、`N_group = ceil(Ng·N_RB/8)`（Ng=1/6 时 25RB 仅 1 组而非 4 组）。
+
+### 验证
+- 新增 `lte_pdcch_reg_mapping_matches_matlab`：对 `ltePCFICHIndices`/`ltePHICHIndices` 参考子载波位置 **0 失配**（PCFICH 25/103/175/253、PHICH 73/169/277）；free REG = 43（172 RE）与 `lte_pdcch_reg_ref.txt` 一致。
+- **78 cases, 0 failed**。
+
+## [0.7.2] — 2026-11-10（M4 收尾：PUCCH1 完成 + PDCCH REG 破解）
+
+> 注：0.5.3 → 0.7.2 之间未按版本逐一记录条目，此处合并补录。
+
+### 新增
+- **LTE PUCCH format 1/1a/1b**（`phy::lte`，v0.6.1 / v0.6.2）：逐比特对齐 `ltePUCCH1`。
+  - 每符号循环移位结构：`n_cs = (n1 × DeltaShift) mod 12`、`orth0 = floor(n1/12) mod 3`、`orth1 = floor(n1/4) mod 3`（抽样 144 组归纳，见 `docs/LTE_PUCCH_NOTES.md`）。
+  - 小区专用循环移位：`c_init = N_ID`（v0.5.6 定位根因）。
+
+### 破解（PDCCH REG 集合，v0.5.5 → v0.7.1）
+- PHICH 多组缺口真相：组索引只决定 12 个符号映射到哪 3 个 REG，不改变符号本身（v0.5.4）。
+- REG 集合算术验证：`300 − 100(4端口CRS) − 16(PCFICH) − 12(PHICH) = 172 RE = 43 REG`（v0.6.3）。
+- PCFICH/PHICH 精确子载波位置与归属已从参考数据提取（v0.6.4 / v0.7.1）。
+- **仍未解**：REG 编号口径与 32 列子块交织器（36.211 §6.8.5.2），是 M4 唯一遗留项。
+
+### 文档
+- `docs/STATUS.md`：M0–M4 遗留工作全量盘点（20 项 / 5 类，v0.7.0 / v0.7.2）。
+
 ## [0.5.2] — 2024（M4: LTE PRACH）
 
 ### 新增

@@ -30,7 +30,7 @@ using namespace phy;
 
 namespace {
 
-constexpr const char* kVersion = "0.2.0 (M3: coded PDSCH + LDPC + rate matching)";
+constexpr const char* kVersion = "0.7.3 (M4 complete: PDCCH REG mapping aligned to spec)";
 
 void print_usage() {
   std::printf(

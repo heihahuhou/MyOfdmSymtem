@@ -4,11 +4,9 @@
 // scrambling -> QPSK -> REG mapping (control region, CRS excluded) -> OFDM -> channel ->
 // CRS estimation -> equalization -> descrambling -> blind search over aggregation levels.
 //
-// MAPPING NOTE: the CCE-to-REG mapping here is the simple consecutive one (CCE j occupies
-// REGs 9j..9j+8). TS 36.211 6.8.5.2 additionally passes the REGs through a 32-column
-// sub-block interleaver, and the PDCCH RE set excludes PCFICH and PHICH resources. Those are
-// not reproduced, so the resource positions differ from a real eNB even though TX and RX
-// agree (see docs/KNOWN_ISSUES.md).
+// The CCE-to-REG mapping follows TS 36.211 6.8.5: the PDCCH quadruplets pass through the
+// 32-column sub-block interleaver (36.212 Table 5.1.4-2), are cyclically shifted by
+// N_cell_id, and are mapped to the free REGs (excluding PCFICH/PHICH) frequency-first.
 #pragma once
 
 #include <string>

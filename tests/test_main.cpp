@@ -2103,6 +2103,65 @@ TEST(lte_pucch1_matches_matlab) {
   CHECK(cases >= 9);
 }
 
+TEST(lte_pdcch_reg_mapping_matches_matlab) {
+  // Validates the PDCCH control-region REG mapping (36.211 6.8.5 + 6.7.4 + 6.9.5) against
+  // the reference positions extracted from ltePCFICHIndices / ltePHICHIndices for
+  // 25 RB / N_cell_id = 42 / CFI = 1 (see tools/data/lte_ref/pdcch_regs_probe.txt).
+  const phy::lte::LteOfdmParams p = phy::lte::lte_ofdm_params(25, false);
+  const int n_sc = p.occupied_sc();
+
+  std::vector<std::vector<int>> regs;
+  std::vector<int> pcfich_regs, phich_regs;
+  std::vector<int> re;
+  phy::lte::lte_pdcch_reg_indices(p, 42, 1, regs, pcfich_regs, phich_regs, 0, 1, re);
+
+  // CFI=1 -> 50 symbol-0 REGs total, 4 PCFICH + 3 PHICH (Ng=Sixth, N_group = ceil(25/48) = 1)
+  // -> 43 free REGs (= 172 REs, matching lte_pdcch_reg_ref.txt).
+  CHECK(static_cast<int>(regs.size()) == 50);
+  CHECK(static_cast<int>(pcfich_regs.size()) == 4);
+  CHECK(static_cast<int>(phich_regs.size()) == 3);
+
+  // PCFICH REG first-subcarriers: 25, 103, 175, 253 (reference ltePCFICHIndices).
+  {
+    std::vector<int> got;
+    for (int i : pcfich_regs) got.push_back(regs[static_cast<std::size_t>(i)][0] % n_sc);
+    std::sort(got.begin(), got.end());
+    const std::vector<int> ref = {25, 103, 175, 253};
+    CHECK(got == ref);
+  }
+  // PHICH REG first-subcarriers: 73, 169, 277 (reference ltePHICHIndices).
+  {
+    std::vector<int> got;
+    for (int i : phich_regs) got.push_back(regs[static_cast<std::size_t>(i)][0] % n_sc);
+    std::sort(got.begin(), got.end());
+    const std::vector<int> ref = {73, 169, 277};
+    CHECK(got == ref);
+  }
+
+  // Every REG must hold exactly 4 usable REs and never overlap the CRS.
+  std::vector<int> crsIdx;
+  cvec crsSym;
+  phy::lte::lte_crs_port0(p, 42, crsIdx, crsSym);
+  std::vector<char> crs(static_cast<std::size_t>(n_sc), 0);
+  for (int i : crsIdx)
+    if (i < n_sc) crs[static_cast<std::size_t>(i)] = 1;
+  for (const auto& g : regs) {
+    CHECK(static_cast<int>(g.size()) == 4);
+    for (int k : g) CHECK(crs[static_cast<std::size_t>(k % n_sc)] == 0);
+  }
+
+  // PCFICH/PHICH REGs are disjoint and all in symbol 0.
+  for (int i : pcfich_regs) {
+    CHECK(regs[static_cast<std::size_t>(i)][0] / n_sc == 0);
+    for (int j : phich_regs) CHECK(i != j);
+  }
+
+  // CCE 0 at AL=4 must yield 4*9*4 = 144 REs.
+  std::vector<int> cce0;
+  phy::lte::lte_pdcch_reg_indices(p, 42, 1, regs, pcfich_regs, phich_regs, 0, 4, cce0);
+  CHECK(static_cast<int>(cce0.size()) == 144);
+}
+
 int main() {
   std::printf("PHYSim unit tests\n-----------------\n");
   std::fflush(stdout);

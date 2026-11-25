@@ -14,3 +14,10 @@ results/
 *.exe
 .DS_Store
 Thumbs.db
+
+# Debug / build stderr dumps
+e*.txt
+*.zip
+
+# WorkBuddy project workspace (local project memory / agent data)
+.workbuddy/

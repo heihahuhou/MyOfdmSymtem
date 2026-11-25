@@ -7,6 +7,7 @@
 #include <vector>
 
 #include "phy/common/types.h"
+#include "phy/lte/ofdm.h"
 
 namespace phy::lte {
 
@@ -46,6 +47,22 @@ std::uint16_t lte_bch_crc_mask(int n_ports);
 // carry them but does not alter the symbols themselves (verified against ltePHICH at 50 RB
 // where two groups exist).
 void lte_phich(int n_group, int n_seq, int hi, int n_cell_id, int ns, cvec& symbols);
+
+// PDCCH REG-to-RE mapping (TS 36.211 6.8.5). Builds the full control-region REG list
+// (clause 6.2.4), marks the REGs occupied by PCFICH/PHICH, then applies the 32-column
+// sub-block interleaver (TS 36.212 5.1.4.2.1, Table 5.1.4-2) and the N_cell_id cyclic shift
+// to the PDCCH quadruplets, mapping them to the remaining (free) REGs.
+//
+//   regs        : all control-region REGs (each a vector of 4 linear RE indices l*n_sc+k),
+//                 in the clause-6.2.4 numbering order.
+//   pcfich_regs : indices (into `regs`) of the 4 REGs used by PCFICH.
+//   phich_regs  : indices (into `regs`) of the 3*N_group REGs used by PHICH.
+//   cce_start   : first CCE index; al = aggregation level (1/2/4/8); 9 REGs per CCE.
+//   re          : output, the linear RE indices carrying the (cce_start..cce_start+al-1) CCEs,
+//                 in transmission order.
+void lte_pdcch_reg_indices(const LteOfdmParams& p, int n_cell_id, int n_pdcch_sym,
+                           std::vector<std::vector<int>>& regs, std::vector<int>& pcfich_regs,
+                           std::vector<int>& phich_regs, int cce_start, int al, std::vector<int>& re);
 
 // PBCH resource elements (TS 36.211 6.6.4): the 240 REs of the centre 72 subcarriers in the
 // 4 PBCH symbols (l = 7..10, normal CP), excluding every possible CRS position (the UE does

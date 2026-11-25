@@ -1,12 +1,15 @@
 // phy/lte/ctrl.cpp
 #include "phy/lte/ctrl.h"
 
+#include <algorithm>
+#include <array>
 #include <cmath>
 #include <stdexcept>
 
 #include "phy/coding/conv.h"
 #include "phy/coding/crc.h"
 #include "phy/coding/lte_segment.h"
+#include "phy/lte/pdsch.h"
 #include "phy/nr/modulation.h"
 #include "phy/nr/sequence.h"
 
@@ -181,6 +184,181 @@ void lte_pdcch_descramble_llr(fvec& llr, int n_cell_id, int ns) {
   nr::GoldSequence g(cinit);
   for (std::size_t i = 0; i < llr.size(); ++i)
     if (g.next()) llr[i] = -llr[i];
+}
+
+// TS 36.212 Table 5.1.4-2: inter-column permutation for the convolutional sub-block
+// interleaver (C_subblock^CC = 32). This is the interleaver used for PDCCH quadruplets
+// (36.211 6.8.5), NOT the Turbo one (Table 5.1.4-1 which starts 0,16,8,...).
+constexpr std::array<int, 32> kPdcchPerm = {1,  17, 9,  25, 5,  21, 13, 29, 3,  19, 11, 27, 7,  23, 15, 31,
+                                            0,  16, 8,  24, 4,  20, 12, 28, 2,  18, 10, 26, 6,  22, 14, 30};
+
+// Sub-block interleaver on symbol quadruplets (36.212 5.1.4.2.1, "bit" -> "quadruplet").
+// Input: n_quad quadruplets -> row-major into R x 32 matrix, column-permuted, read
+// column-major. Returns a permutation pi where out[i] = input index of the i-th output
+// quadruplet.
+std::vector<int> pdcch_subblock_interleave(int n_quad) {
+  const int C = 32;
+  const int R = (n_quad + C - 1) / C;
+  std::vector<int> pi;
+  pi.reserve(static_cast<std::size_t>(n_quad));
+  for (int c = 0; c < C; ++c) {
+    const int srcCol = kPdcchPerm[static_cast<std::size_t>(c)];
+    for (int r = 0; r < R; ++r) {
+      const int idx = r * C + srcCol;
+      if (idx < n_quad) pi.push_back(idx);
+    }
+  }
+  return pi;
+}
+
+// Build the control-region REG list for the first OFDM symbol (l = 0) following clause
+// 6.2.4: with 1 CRS port (UE assumes ports 0/1 for mapping) the symbol carries
+// 2 REGs per RB. Each REG spans a 6-subcarrier window [6m, 6m+6) and holds the 4 usable REs
+// (the 2 CRS REs at k ≡ v_shift mod 3 within the window are skipped). REG anchor = 6m.
+// `regs` receives each REG's 4 usable subcarrier indices, in increasing k.
+void build_symbol0_regs(const LteOfdmParams& p, int n_cell_id, std::vector<std::vector<int>>& regs) {
+  const int n_sc = p.occupied_sc();
+  const int v_shift = n_cell_id % 6;
+  regs.clear();
+  const int n_reg_sym0 = 2 * p.n_rb;  // 2 REGs per RB in symbol 0
+  for (int m = 0; m < n_reg_sym0; ++m) {
+    const int a = 6 * m;  // anchor
+    if (a >= n_sc) break;
+    std::vector<int> g;
+    for (int k = a; k < a + 6 && k < n_sc; ++k)
+      if ((k - v_shift) % 3 != 0) g.push_back(k);  // skip the 2 CRS REs
+    if (g.size() == 4) regs.push_back(std::move(g));
+  }
+}
+
+void lte_pdcch_reg_indices(const LteOfdmParams& p, int n_cell_id, int n_pdcch_sym,
+                           std::vector<std::vector<int>>& regs, std::vector<int>& pcfich_regs,
+                           std::vector<int>& phich_regs, int cce_start, int al, std::vector<int>& re) {
+  const int n_sc = p.occupied_sc();
+  const int v_shift = n_cell_id % 6;
+
+  // --- Control-region REG list (clause 6.2.4), frequency-first over symbols ---------------
+  // Symbol 0: 2 REGs/RB (CRS-bearing). Symbols 1..n_pdcch_sym-1 (1/2 CRS ports): 3 REGs/RB,
+  // each 4 consecutive usable subcarriers (no CRS in these symbols for 1/2 ports).
+  // We store every REG's 4 linear RE indices and its anchor (k for symbol 0, else the
+  // lowest subcarrier), in the clause 6.8.5 numbering order (k' outer, l' inner).
+  regs.clear();
+  std::vector<int> reg_sym;  // OFDM symbol l of each REG (for PCFICH/PHICH which live in l=0)
+
+  std::vector<int> crsIdx;
+  cvec crsSym;
+  lte_crs_port0(p, n_cell_id, crsIdx, crsSym);
+  std::vector<char> crsUsed(static_cast<std::size_t>(p.n_sym()) * static_cast<std::size_t>(n_sc), 0);
+  for (int i : crsIdx) crsUsed[static_cast<std::size_t>(i)] = 1;
+
+  for (int l = 0; l < n_pdcch_sym; ++l) {
+    if (l == 0) {
+      // 2 REGs per RB in a CRS-bearing symbol (6-subcarrier windows split by CRS)
+      std::vector<std::vector<int>> s0;
+      build_symbol0_regs(p, n_cell_id, s0);
+      for (auto& g : s0) {
+        std::vector<int> lin(g);  // linear index = k (symbol 0)
+        regs.push_back(std::move(lin));
+        reg_sym.push_back(0);
+      }
+    } else {
+      // 3 REGs per RB, each 4 consecutive subcarriers (no CRS for 1/2 ports in l>=1)
+      for (int k = 0; k < n_sc; ++k) {
+        const int lin = l * n_sc + k;
+        if (crsUsed[static_cast<std::size_t>(lin)]) continue;
+        // group runs of 4
+      }
+      // simpler: walk k, collect runs of 4 usable subcarriers
+      std::vector<int> run;
+      for (int k = 0; k < n_sc; ++k) {
+        const int lin = l * n_sc + k;
+        if (crsUsed[static_cast<std::size_t>(lin)]) { run.clear(); continue; }
+        run.push_back(lin);
+        if (static_cast<int>(run.size()) == 4) {
+          regs.push_back(run);
+          reg_sym.push_back(l);
+          run.clear();
+        }
+      }
+    }
+  }
+  const int n_reg = static_cast<int>(regs.size());
+
+  // --- PCFICH REG positions (36.211 6.7.4), all in symbol 0 -------------------------------
+  // Anchor k_bar = (N_sc^RB/2) * (N_ID mod 2*N_RB) = 6 * (N_ID mod 2*N_RB); the other three
+  // at +floor(j*N_RB/2)*6, modulo N_RB*N_sc^RB. Each anchor (a multiple of 6) is the anchor
+  // of a symbol-0 REG (6-subcarrier window starting at a multiple of 6).
+  pcfich_regs.clear();
+  {
+    const int kbar = (6 * (n_cell_id % (2 * p.n_rb))) % n_sc;
+    std::vector<int> anchor4;
+    for (int j = 0; j < 4; ++j) anchor4.push_back((kbar + (j * p.n_rb / 2) * 6) % n_sc);
+    // Match each anchor to the symbol-0 REG whose window starts at that multiple of 6.
+    for (int a : anchor4) {
+      for (int i = 0; i < n_reg; ++i) {
+        if (reg_sym[static_cast<std::size_t>(i)] != 0 || regs[static_cast<std::size_t>(i)].empty()) continue;
+        const int first_k = regs[static_cast<std::size_t>(i)][0] % n_sc;
+        // the window [a, a+6) contains a CRS at `a` only if a ≡ v_shift (mod 6); the first
+        // usable RE is a+1 when a≡v_shift else a itself is usable. Instead, detect the REG by
+        // checking that the anchor a lies within the REG's 6-subcarrier span.
+        const int span_lo = (first_k / 6) * 6;
+        if (span_lo == a) {
+          pcfich_regs.push_back(i);
+          break;
+        }
+      }
+    }
+  }
+
+  // --- PHICH REG positions (36.211 6.9.5, normal duration, all in symbol 0) ----------------
+  // n0 = number of symbol-0 REGs not used by PCFICH = 2*N_RB - 4. PHICH group m occupies
+  // n_bar_i = (N_ID + m + floor(i*n0/3)) mod n0 for i = 0,1,2, counted over the PCFICH-free
+  // symbol-0 REGs in increasing frequency.
+  // N_group = ceil(Ng * N_RB / 8). With Ng = 1/6 (Sixth) this is ceil(N_RB / 48).
+  const int n_group = (p.n_rb + 47) / 48;  // ceil(N_RB / 48) for Ng = 1/6
+  phich_regs.clear();
+  {
+    // symbol-0 REGs excluding PCFICH, in increasing frequency
+    std::vector<int> sym0_free;
+    for (int i = 0; i < n_reg; ++i)
+      if (reg_sym[static_cast<std::size_t>(i)] == 0 &&
+          std::find(pcfich_regs.begin(), pcfich_regs.end(), i) == pcfich_regs.end())
+        sym0_free.push_back(i);
+    const int n0 = static_cast<int>(sym0_free.size());
+    for (int m = 0; m < n_group; ++m)
+      for (int i = 0; i < 3; ++i) {
+        const int nb = ((n_cell_id + m + (i * n0) / 3) % n0 + n0) % n0;
+        if (nb < static_cast<int>(sym0_free.size())) phich_regs.push_back(sym0_free[static_cast<std::size_t>(nb)]);
+      }
+  }
+
+  std::vector<char> occupied(static_cast<std::size_t>(n_reg), 0);
+  for (int idx : pcfich_regs) occupied[static_cast<std::size_t>(idx)] = 1;
+  for (int idx : phich_regs) occupied[static_cast<std::size_t>(idx)] = 1;
+
+  // --- Free REGs, in order --------------------------------------------------------------
+  std::vector<int> free_regs;
+  for (int i = 0; i < n_reg; ++i)
+    if (!occupied[static_cast<std::size_t>(i)]) free_regs.push_back(i);
+  const int n_free = static_cast<int>(free_regs.size());
+
+  // --- PDCCH quadruplet permutation: interleave + cyclic shift ---------------------------
+  const std::vector<int> pi = pdcch_subblock_interleave(n_free);
+  const int shift = n_cell_id % n_free;
+
+  // cce (j) occupies quadruplets 9j..9j+8 (9 REGs per CCE) of the interleaved sequence.
+  re.clear();
+  for (int c = 0; c < al; ++c) {
+    const int cce = cce_start + c;
+    for (int r = 0; r < 9; ++r) {
+      const int quad = cce * 9 + r;
+      if (quad >= n_free) break;  // not enough REGs (should be caught earlier)
+      const int w = pi[static_cast<std::size_t>(quad)];
+      const int wb = (w + shift) % n_free;
+      const int reg = free_regs[static_cast<std::size_t>(wb)];
+      for (int idx : regs[static_cast<std::size_t>(reg)]) re.push_back(idx);
+    }
+  }
 }
 
 void lte_pcfich(int cfi, int n_cell_id, int ns, cvec& symbols) {

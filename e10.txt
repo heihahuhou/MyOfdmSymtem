@@ -1,4 +1,0 @@
-apps\phy_sim.cpp: In function 'int main(int, char**)':
-apps\phy_sim.cpp:536:80: error: request for member 'c_str' in 'phy::nr::qam_to_string(cfg.phy::sim::LtePdschConfig::phy::sim::LinkConfig.phy::sim::LinkConfig::qam)', which is of non-class type 'const char*'
-  536 |                 cfg.rnti, cfg.tbs, cfg.n_pdcch_sym, nr::qam_to_string(cfg.qam).c_str(), cfg.channel.c_str());
-      |                                                                                ^~~~~
