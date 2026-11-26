@@ -146,11 +146,15 @@ void lte_phich(int n_group, int n_seq, int hi, int n_cell_id, int ns, cvec& symb
   // (n_seq, hi). Earlier "group 1 doesn't match" was an artefact of testing at 25 RB, where
   // ltePHICHInfo reports NGroups = 1 so group 1 does not exist.
   (void)n_group;
-  if (n_seq < 0 || n_seq > 3) throw std::runtime_error("lte_phich: n_seq must be 0..3");
+  if (n_seq < 0 || n_seq > 7) throw std::runtime_error("lte_phich: n_seq must be 0..7");
 
-  // TS 36.211 6.9.3 orthogonal sequences (length 4, normal CP), indexed by n_orth
+  // TS 36.211 Table 6.9.1-2 orthogonal sequences (normal CP, N_SF = 4): indices 0..3 are
+  // the length-4 Walsh codes; indices 4..7 are the same codes multiplied by j, i.e. the
+  // second PHICH of each code pair lives on the Q branch (I/Q multiplexing, 8 PHICHs per
+  // group).
   static const int kW[4][4] = {{1, 1, 1, 1}, {1, -1, 1, -1}, {1, 1, -1, -1}, {1, -1, -1, 1}};
   const int nOrth = n_seq % 4;
+  const bool qBranch = n_seq >= 4;
 
   // 3 repetitions of the HI bit, then scrambling (36.211 6.9.1)
   const std::uint32_t cinit =
@@ -167,7 +171,9 @@ void lte_phich(int n_group, int n_seq, int hi, int n_cell_id, int ns, cvec& symb
     const int bit = (hi & 1) ^ c[i];
     const int sign = (1 - 2 * bit) * kW[nOrth][i % 4];
     const float v = static_cast<float>(sign * k);
-    symbols[static_cast<std::size_t>(i)] = cf(v, v);  // BPSK: (1+j)/sqrt(2) scaled by sign
+    // BPSK base symbol (1+j)/sqrt(2) scaled by sign; for n_seq >= 4 the whole chip is
+    // multiplied by j (Table 6.9.1-2): j*(v+jv) = -v+jv.
+    symbols[static_cast<std::size_t>(i)] = qBranch ? cf(-v, v) : cf(v, v);
   }
 }
 

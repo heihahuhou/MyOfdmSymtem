@@ -40,8 +40,10 @@ bool lte_bch_decode(const float* llr1920, int n_ports, bvec& mib24);
 // CRC16 mask applied to the PBCH parity bits for a given antenna-port count.
 std::uint16_t lte_bch_crc_mask(int n_ports);
 
-// PHICH symbol generation (TS 36.211 6.9): HI bit -> 3 repetitions -> scrambling -> BPSK ->
-// orthogonal spreading (length 4). Returns 12 QPSK-like symbols.
+// PHICH symbol generation (TS 36.211 6.9): HI bit -> 3 repetitions -> BPSK -> scrambling ->
+// orthogonal spreading (TS 36.211 Table 6.9.1-2, normal CP, N_SF = 4). Returns 12 symbols.
+// `n_seq` is the PHICH sequence index within the group, 0..7: indices 0..3 use the real
+// Walsh codes (I branch), indices 4..7 use the same codes multiplied by j (Q branch).
 //
 // The 12 symbols depend only on (n_seq, hi, N_ID, n_s); the group index selects which 3 REGs
 // carry them but does not alter the symbols themselves (verified against ltePHICH at 50 RB

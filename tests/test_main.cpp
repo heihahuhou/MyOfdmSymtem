@@ -2063,6 +2063,71 @@ TEST(lte_phich_all_groups_match_matlab) {
   CHECK(cases >= 4);
 }
 
+TEST(lte_phich_iq_branch_matches_spec_table) {
+  // TS 36.211 Table 6.9.1-2 (normal CP, N_SF = 4): sequence indices 4..7 are the length-4
+  // Walsh codes of indices 0..3 multiplied by j. Chips must keep unit power, and n_seq
+  // outside 0..7 must throw.
+  for (int hi = 0; hi <= 1; ++hi)
+    for (int s = 0; s < 4; ++s) {
+      cvec iBranch, qBranch;
+      lte::lte_phich(0, s, hi, 42, 0, iBranch);
+      lte::lte_phich(0, s + 4, hi, 42, 0, qBranch);
+      CHECK(iBranch.size() == 12 && qBranch.size() == 12);
+      for (int i = 0; i < 12; ++i) {
+        const cf expect = cf(0.f, 1.f) * iBranch[static_cast<std::size_t>(i)];
+        CHECK_NEAR(qBranch[static_cast<std::size_t>(i)].real(), expect.real(), 1e-6);
+        CHECK_NEAR(qBranch[static_cast<std::size_t>(i)].imag(), expect.imag(), 1e-6);
+        CHECK_NEAR(std::norm(qBranch[static_cast<std::size_t>(i)]), 1.0, 1e-5);
+      }
+    }
+  for (int bad : {-1, 8}) {
+    bool threw = false;
+    try {
+      cvec x;
+      lte::lte_phich(0, bad, 0, 42, 0, x);
+    } catch (const std::exception&) {
+      threw = true;
+    }
+    CHECK(threw);
+  }
+}
+
+TEST(lte_phich_group_superposition_despread) {
+  // Full-group behaviour per TS 36.211 6.9.1/6.9.3: the 8 PHICHs of one group are summed on
+  // the same 12 REs (Walsh code + I/Q multiplexing). Despreading the sum with Walsh code w
+  // and the cell scrambling sequence must recover the I-branch bit from Re and the Q-branch
+  // bit from Im: m = sum_i r_i * conj(u) * w[i mod 4] * (1-2c[i]) = 12*(1-2*hI) + 12j*(1-2*hQ).
+  static const int kW[4][4] = {{1, 1, 1, 1}, {1, -1, 1, -1}, {1, 1, -1, -1}, {1, -1, -1, 1}};
+  const int n_cell_id = 42, ns = 0;
+  const int hi[8] = {1, 1, 0, 1, 0, 0, 1, 0};
+
+  cvec acc(12, cf(0.f, 0.f));
+  for (int s = 0; s < 8; ++s) {
+    cvec sym;
+    lte::lte_phich(0, s, hi[s], n_cell_id, ns, sym);
+    for (int i = 0; i < 12; ++i) acc[static_cast<std::size_t>(i)] += sym[static_cast<std::size_t>(i)];
+  }
+
+  const std::uint32_t cinit =
+      ((static_cast<std::uint32_t>(ns / 2) + 1u) * (2u * static_cast<std::uint32_t>(n_cell_id) + 1u) * 512u +
+       static_cast<std::uint32_t>(n_cell_id)) &
+      ((1u << 31) - 1u);
+  nr::GoldSequence g(cinit);
+  std::uint8_t c[12];
+  g.generate(c, 12);
+
+  const cf conjUI(1.0f / std::sqrt(2.0f), -1.0f / std::sqrt(2.0f));  // conj of BPSK (1+j)/sqrt(2)
+  for (int orth = 0; orth < 4; ++orth) {
+    cf m(0.f, 0.f);
+    for (int i = 0; i < 12; ++i)
+      m += acc[static_cast<std::size_t>(i)] * conjUI *
+           static_cast<float>((1 - 2 * static_cast<int>(c[i])) * kW[orth][i % 4]);
+    CHECK_NEAR(std::abs(m), 12.0 * std::sqrt(2.0), 1e-3);
+    CHECK((m.real() < 0) == (hi[orth] == 1));      // I branch: PHICH sequence index `orth`
+    CHECK((m.imag() < 0) == (hi[orth + 4] == 1));  // Q branch: PHICH sequence index orth+4
+  }
+}
+
 TEST(lte_pucch1_matches_matlab) {
   std::ifstream f("tools/data/lte_ref/lte_pucch1_ref.txt");
   CHECK(f.good());
