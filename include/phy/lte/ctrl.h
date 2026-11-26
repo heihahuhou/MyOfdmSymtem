@@ -66,6 +66,22 @@ void lte_pdcch_reg_indices(const LteOfdmParams& p, int n_cell_id, int n_pdcch_sy
                            std::vector<std::vector<int>>& regs, std::vector<int>& pcfich_regs,
                            std::vector<int>& phich_regs, int cce_start, int al, std::vector<int>& re);
 
+// PHICH resource-element mapping (TS 36.211 6.9.3). Returns, for PHICH group `m`, the 12
+// linear RE indices (l*n_sc + k) that carry its 3 REGs (4 REs each), in transmission order
+// (REG i = 0,1,2 → the 4 REs of that REG).
+//
+//   n_group   : total number of PHICH groups (N_group^PHICH), already derived from Ng.
+//   duration  : "normal" (all 3 REGs in OFDM symbol 0) or "extended" (REGs across symbols
+//               0,1,2 per 6.9.3 step 7).
+//   n_pdcch_sym: control-region width (must be >= 3 for extended duration).
+//   re        : output, 12 linear RE indices for group `m`.
+//
+// The REG positions follow 6.9.3 step 8: n̄_i = (N_ID^cell + m + floor(i·n0/3)) mod n0, where
+// n0 is the number of symbol-0 REGs not used by PCFICH. This complements the PDCCH mapping
+// (lte_pdcch_reg_indices) but is PHICH-only so it can honour Ng / CP / duration independently.
+void lte_phich_reg_indices(const LteOfdmParams& p, int n_cell_id, int n_pdcch_sym,
+                           const std::string& duration, int n_group, int m, std::vector<int>& re);
+
 // PBCH resource elements (TS 36.211 6.6.4): the 240 REs of the centre 72 subcarriers in the
 // 4 PBCH symbols (l = 7..10, normal CP), excluding every possible CRS position (the UE does
 // not yet know the antenna-port count, so all 4 ports' CRS are avoided). `re` holds linear

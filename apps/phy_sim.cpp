@@ -23,6 +23,7 @@
 #include "phy/sim/link_lte_pdsch.h"
 #include "phy/sim/link_lte_pusch.h"
 #include "phy/sim/link_lte_pdcch.h"
+#include "phy/sim/link_phich.h"
 #include "phy/sim/link_ssb.h"
 
 namespace fs = std::filesystem;
@@ -40,7 +41,9 @@ void print_usage() {
       "Options:\n"
       "  --config <file>       read a JSON config (CLI options override it)\n"
       "  --out <dir>           output directory (default: results)\n"
-      "  --sim <name>          sim type: ofdm_awgn | pdsch_tdl (default: ofdm_awgn)\n"
+      "  --sim <name>          sim type: ofdm_awgn | pdsch_tdl | pdsch_coded | ssb_search |\n"
+      "                        ssb_full | pdcch | lte_pdsch | lte_pusch | lte_pdcch | phich\n"
+      "                        (default: ofdm_awgn)\n"
       "  --name <str>          run name (determines output file names)\n"
       "  --qam <qpsk|16qam|64qam|256qam>\n"
       "  --mu <0..4>           numerology index (15/30/60/120/240 kHz)\n"
@@ -56,6 +59,7 @@ void print_usage() {
       "  --doppler <hz>        (pdsch_tdl) Doppler frequency\n"
       "  --ds <ns>             (pdsch_tdl) delay spread for tdl_a\n"
       "  --dmrs-l0 <n>         (pdsch_tdl) DM-RS symbol index\n"
+      "  --phich-ng <1/6|1/2|1|2>  (phich) PHICH resource factor Ng\n"
       "  --info                print build/platform info and exit\n"
       "  -h, --help            show this help\n",
       kVersion);
@@ -128,7 +132,7 @@ bool apply_cli(sim::LinkConfig& cfg, const std::map<std::string, std::string>& k
       } else if (k == "config" || k == "sim" || k == "channel" || k == "doppler" || k == "ds" || k == "dmrs-l0" ||
                  k == "fade-mode" || k == "est-smooth" || k == "code-rate" || k == "ldpc-iter" || k == "max-retx" ||
                  k == "transform-precoding" || k == "ncellid" || k == "ibar-ssb" || k == "Lssb" || k == "dci-len" ||
-                 k == "al" || k == "pdcch-sym" || k == "tbs") {
+                 k == "al" || k == "pdcch-sym" || k == "tbs" || k == "phich-ng") {
         // handled elsewhere (apply_pdsch_cli / main)
       } else {
         err = "unknown option --" + k;
@@ -594,6 +598,67 @@ int main(int argc, char** argv) {
     return write_outputs(out_dir, res) ? 0 : 1;
   }
 
+  if (sim_type == "phich") {
+    sim::PhichConfig cfg;
+    cfg.ofdm.n_rb = 25;
+    cfg.min_slots = 100;
+
+    if (!config_path.empty()) {
+      json::Value v;
+      std::string err;
+      if (!json::load_file(config_path, v, err)) { std::cerr << err << "\n"; return 1; }
+      try {
+        apply_ofdm_json(cfg, v);
+        const json::Value& ch = v["channel"];
+        if (ch.has("type")) cfg.channel = ch["type"].as_string(cfg.channel);
+        if (ch.has("doppler_hz")) cfg.doppler_hz = ch["doppler_hz"].as_double(cfg.doppler_hz);
+        if (ch.has("delay_spread_ns")) cfg.delay_spread_ns = ch["delay_spread_ns"].as_double(cfg.delay_spread_ns);
+        if (v.has("n_cell_id")) cfg.n_cell_id = v["n_cell_id"].as_int(cfg.n_cell_id);
+        if (v.has("extended_cp")) cfg.extended_cp = v["extended_cp"].as_bool(cfg.extended_cp);
+        if (v.has("phich_duration")) cfg.phich_duration = v["phich_duration"].as_string(cfg.phich_duration);
+        if (v.has("phich_ng")) cfg.phich_ng = v["phich_ng"].as_string(cfg.phich_ng);
+
+        if (v.has("channels") && v["channels"].is_array()) {
+          const json::Value& arr = v["channels"];
+          cfg.channels.clear();
+          for (std::size_t i = 0; i < arr.size(); ++i) {
+            const json::Value& e = arr.at(i);
+            sim::PhichChannel pc;
+            pc.group_index = e["group_index"].as_int(0);
+            pc.seq_index = e["seq_index"].as_int(0);
+            pc.hi = e["hi"].as_int(1);
+            cfg.channels.push_back(pc);
+          }
+        }
+      } catch (const std::exception& e) { std::cerr << "config error: " << e.what() << "\n"; return 1; }
+    }
+    std::string err;
+    if (!apply_cli(cfg, kv, out_dir, err)) { std::cerr << err << "\n"; return 2; }
+    if (const auto it = kv.find("channel"); it != kv.end()) cfg.channel = it->second;
+    if (const auto it = kv.find("doppler"); it != kv.end()) cfg.doppler_hz = std::stod(it->second);
+    if (const auto it = kv.find("ds"); it != kv.end()) cfg.delay_spread_ns = std::stod(it->second);
+    if (const auto it = kv.find("ncellid"); it != kv.end()) cfg.n_cell_id = std::stoi(it->second);
+    if (const auto it = kv.find("phich-ng"); it != kv.end()) cfg.phich_ng = it->second;
+    finalize_common(cfg);
+
+    std::printf("PHYSim %s\n", kVersion);
+    std::printf("link  : %s\nwave  : LTE CP-OFDM, 15 kHz, n_fft=%d, n_rb=%d, n_sym=%d, cp=%s\n", cfg.name.c_str(),
+                cfg.ofdm.n_fft, cfg.ofdm.n_rb, cfg.ofdm.n_sym, cfg.extended_cp ? "extended" : "normal");
+    std::printf("phich : n_cell_id=%d, duration=%s, Ng=%s, channels=%zu, channel=%s\n", cfg.n_cell_id,
+                cfg.phich_duration.c_str(), cfg.phich_ng.c_str(), cfg.channels.size(), cfg.channel.c_str());
+    for (const auto& c : cfg.channels)
+      std::printf("        group=%d seq=%d hi=%d\n", c.group_index, c.seq_index, c.hi);
+    std::printf("sweep : SNR %.1f..%.1f dB step %.1f, trials/pt=%d\n\n", cfg.snr_start_db, cfg.snr_stop_db,
+                cfg.snr_step_db, cfg.min_slots);
+
+    sim::SweepResult res;
+    try { res = sim::run_phich_sweep(cfg, true); }
+    catch (const std::exception& e) { std::cerr << "simulation failed: " << e.what() << "\n"; return 1; }
+    std::printf("\n%s", sim::console_table(res).c_str());
+    std::printf("\nelapsed %.2f s\n", res.elapsed_s);
+    return write_outputs(out_dir, res) ? 0 : 1;
+  }
+
   if (sim_type == "lte_pdcch") {
     sim::LtePdcchConfig cfg;
     cfg.ofdm.n_rb = 25;
@@ -645,6 +710,6 @@ int main(int argc, char** argv) {
   }
 
   std::cerr << "unknown sim type: " << sim_type
-            << " (use ofdm_awgn, pdsch_tdl, pdsch_coded or ssb_search)\n";
+            << " (use ofdm_awgn, pdsch_tdl, pdsch_coded, ssb_search, ssb_full, pdcch, lte_pdsch, lte_pusch, lte_pdcch or phich)\n";
   return 2;
 }

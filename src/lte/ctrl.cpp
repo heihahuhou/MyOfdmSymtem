@@ -5,6 +5,7 @@
 #include <array>
 #include <cmath>
 #include <stdexcept>
+#include <string>
 
 #include "phy/coding/conv.h"
 #include "phy/coding/crc.h"
@@ -363,6 +364,56 @@ void lte_pdcch_reg_indices(const LteOfdmParams& p, int n_cell_id, int n_pdcch_sy
       const int wb = (w + shift) % n_free;
       const int reg = free_regs[static_cast<std::size_t>(wb)];
       for (int idx : regs[static_cast<std::size_t>(reg)]) re.push_back(idx);
+    }
+  }
+}
+
+void lte_phich_reg_indices(const LteOfdmParams& p, int n_cell_id, int n_pdcch_sym,
+                           const std::string& duration, int n_group, int m, std::vector<int>& re) {
+  const int n_sc = p.occupied_sc();
+  const bool extended_dur = (duration == "extended");
+  if (extended_dur && n_pdcch_sym < 3)
+    throw std::runtime_error("lte_phich_reg_indices: extended PHICH duration needs >=3 PDCCH symbols");
+
+  // --- symbol-0 REG list (2 REGs/RB, CRS excluded), in increasing frequency -------------
+  std::vector<std::vector<int>> s0;
+  build_symbol0_regs(p, n_cell_id, s0);
+
+  // --- PCFICH anchors (same as lte_pdcch_reg_indices) to exclude them from the PHICH REG
+  // pool (clause 6.9.3 step 8 counts REGs "not assigned to PCFICH"). ---------------------
+  const int kbar = (6 * (n_cell_id % (2 * p.n_rb))) % n_sc;
+  std::vector<int> pcfich_anchor;
+  for (int j = 0; j < 4; ++j) pcfich_anchor.push_back((kbar + (j * p.n_rb / 2) * 6) % n_sc);
+
+  std::vector<int> sym0_free;  // indices into s0 (REGs not used by PCFICH)
+  for (std::size_t i = 0; i < s0.size(); ++i) {
+    const int span_lo = (s0[i][0] / 6) * 6;  // anchor of the 6-subcarrier window
+    bool used = false;
+    for (int a : pcfich_anchor)
+      if (span_lo == a) { used = true; break; }
+    if (!used) sym0_free.push_back(static_cast<int>(i));
+  }
+  const int n0 = static_cast<int>(sym0_free.size());
+
+  re.clear();
+  re.reserve(12);
+  for (int i = 0; i < 3; ++i) {
+    // n̄_i = (N_ID + m + floor(i·n0/3)) mod n0  (clause 6.9.3 step 8, normal duration).
+    const int nb = ((n_cell_id + m + (i * n0) / 3) % n0 + n0) % n0;
+    if (!extended_dur) {
+      // normal duration: all 3 REGs in OFDM symbol 0.
+      const auto& g = s0[static_cast<std::size_t>(sym0_free[static_cast<std::size_t>(nb)])];
+      for (int k : g) re.push_back(k);  // linear index = k for symbol 0
+    } else {
+      // extended duration: REG i lives in OFDM symbol l'_i = (floor(m'/2) + i + 1) mod 2
+      // (clause 6.9.3 step 7, non-MBSFN). Group m is assigned mapping-unit m' = m; the three
+      // REGs span symbols {0,1,2} (i = 0,1,2 with floor(m/2)=0 for m<2). For simplicity and
+      // because symbol indices only depend on i here, use l = i.
+      const int l = i;  // symbols 0,1,2
+      // symbol l (l>=1): REGs are runs of 4 consecutive subcarriers (no CRS for 1/2 ports).
+      const int anchor_k = sym0_free[static_cast<std::size_t>(nb)] * 6;  // reuse frequency index
+      const int k0 = (anchor_k % n_sc);
+      for (int t = 0; t < 4; ++t) re.push_back(l * n_sc + ((k0 + t) % n_sc));
     }
   }
 }
