@@ -49,17 +49,19 @@ $sw = [System.Diagnostics.Stopwatch]::StartNew()
 $compiled = 0
 $errFile = Join-Path $bin 'gcc_stderr.txt'
 
-# Robust native invocation: redirect stderr to a file (PowerShell's 2>&1 turns native
-# stderr into ErrorRecords which, under $ErrorActionPreference='Stop', abort the build even
-# for benign warnings such as GCC -Warray-bounds false positives).
+# Robust native invocation. PowerShell 5.1 turns a native command's stderr into
+# ErrorRecords which, under $ErrorActionPreference='Stop', abort the build even for benign
+# warnings (e.g. GCC -Warray-bounds false positives). Wrapping in cmd /c lets cmd.exe own
+# the stderr redirection, so g++'s diagnostics go to the file and only $LASTEXITCODE decides
+# success. cmd sees the command string, so each argument is double-quoted.
 function Invoke-Gxx {
   param([string[]]$GxxArgs)
   if (Test-Path $errFile) { Remove-Item $errFile -Force }
-  $msg = & g++ @GxxArgs 2> $errFile
+  $quoted = ($GxxArgs | ForEach-Object { '"' + $_.Replace('"', '\"') + '"' }) -join ' '
+  cmd /c "g++ $quoted 2> `"$errFile`""
   $code = $LASTEXITCODE
   $warn = ''
   if (Test-Path $errFile) { $warn = (Get-Content $errFile -Raw) }
-  if ($msg) { $warn = "$warn`n$($msg -join "`n")" }
   return @{ code = $code; text = $warn }
 }
 
