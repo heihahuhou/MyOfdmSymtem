@@ -206,10 +206,11 @@ SweepResult run_pdsch_coded_sweep(const PdschCodedConfig& cfg, bool verbose) {
         for (int l = 0; l < n_sym; ++l) {
           if (l == l0) continue;
           for (int k = 0; k < n_sc; ++k) {
-            const float h2 = std::norm(h_all[static_cast<std::size_t>(k)]);
-            const float denom = h2 + noise_var;
-            eqbuf[static_cast<std::size_t>(k)] = std::conj(h_all[static_cast<std::size_t>(k)]) * rx_grid.at(l, k) / denom;
-            nvbuf[static_cast<std::size_t>(k)] = noise_var / std::max(h2, 1e-12f);
+            const float h2 = std::max(std::norm(h_all[static_cast<std::size_t>(k)]), 1e-6f);
+            // UNBIASED (ZF) equalizer, matching the SSB/LTE links (biased MMSE + ZF variance
+            // over-optimistic LLRs at low SNR).
+            eqbuf[static_cast<std::size_t>(k)] = std::conj(h_all[static_cast<std::size_t>(k)]) * rx_grid.at(l, k) / h2;
+            nvbuf[static_cast<std::size_t>(k)] = noise_var / h2;
           }
           if (cfg.transform_precoding) {
             // inverse transform: (1/sqrt(M)) * IDFT of the equalized subcarriers

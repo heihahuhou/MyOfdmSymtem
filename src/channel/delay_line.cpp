@@ -85,18 +85,17 @@ DelayLineProfile profile_etu(double doppler_hz) {
 }
 
 DelayLineProfile profile_tdl_a(double delay_spread_ns, double doppler_hz) {
-  // TR 38.901 Table 7.7.2-1 "TDL-A". Delays below are normalized to the delay spread,
-  // scaled here by delay_spread_ns. Values carried from common references; MUST be
-  // re-verified against the normative table during the M1 consistency step.
+  // TR 38.901 Table 7.7.2-1 "TDL-A". Delays normalized to the RMS delay spread, scaled here
+  // by delay_spread_ns (Clause 7.7.3). Values verified against the normative table (23 taps).
   DelayLineProfile p;
   p.name = "tdl_a";
   p.doppler_hz = doppler_hz;
   const double delays_norm[] = {0,       0.3819, 0.4025, 0.5868, 0.4610, 0.5375, 0.6708, 0.5750,
                                 0.7618, 1.5375, 1.8978, 2.2242, 2.1718, 2.4942, 2.5119, 3.0582,
                                 4.0810, 4.4579, 4.5695, 4.7966, 5.0066, 5.3043, 9.6586};
-  const double powers_db[] = {0,     -13.4, -13.6, -19.8, -14.4, -18.3, -22.1, -17.6, -19.0,
-                              -21.4, -22.5, -20.2, -21.4, -22.2, -24.3, -24.2, -25.0, -27.3,
-                              -26.0, -27.4, -28.5, -29.6, -33.6};
+  const double powers_db[] = {-13.4, 0.0,   -2.2,  -4.0,  -6.0,  -8.2,  -9.9,  -10.5, -7.5,
+                              -15.9, -6.6,  -16.7, -12.4, -15.2, -10.8, -11.3, -12.7, -16.2,
+                              -18.3, -18.9, -16.6, -19.9, -29.7};
   p.delays_ns.assign(std::begin(delays_norm), std::end(delays_norm));
   for (auto& d : p.delays_ns) d *= delay_spread_ns;
   p.powers_db.assign(std::begin(powers_db), std::end(powers_db));

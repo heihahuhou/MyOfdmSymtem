@@ -324,4 +324,127 @@ void polar_decode_sc(const float* llr_in, int K, int E, int nMax, bool iIL, bvec
   }
 }
 
+// ---- SCL decoding ----
+namespace {
+
+// A single SCL path: decoded source bits u (length N, filled in bit order) and a path metric.
+struct SclPath {
+  bvec u;         // decoded source bits (N bits)
+  float pm = 0.f; // path metric (lower = more likely)
+};
+
+// Recursively compute the LLR of bit position `target` given the node's LLR array (length len)
+// and the partial sums from already-decoded bits in `u`. `node_off` is the node's start bit.
+// Each path descends independently using its own u for the g-layer partial sums.
+float scl_bit_llr(const float* llr, int len, int node_off, int target, const bvec& u) {
+  if (len == 1) return llr[0];
+  const int h = len / 2;
+  if (target < node_off + h) {
+    // left sub-tree: f-layer
+    std::vector<float> a(static_cast<std::size_t>(h));
+    for (int i = 0; i < h; ++i) a[static_cast<std::size_t>(i)] = f_llr(llr[i], llr[i + h]);
+    return scl_bit_llr(a.data(), h, node_off, target, u);
+  } else {
+    // right sub-tree: partial sum e1 = enc(u[node_off .. node_off+h-1])
+    bvec u1(u.begin() + static_cast<std::ptrdiff_t>(node_off),
+            u.begin() + static_cast<std::ptrdiff_t>(node_off + h));
+    int log2h = 0;
+    while ((1 << log2h) < h) ++log2h;
+    for (int stage = 0; stage < log2h; ++stage) {
+      const int step = 1 << stage;
+      for (int i = 0; i < h; i += 2 * step)
+        for (int j = 0; j < step; ++j)
+          u1[static_cast<std::size_t>(i + j)] ^= u1[static_cast<std::size_t>(i + j + step)];
+    }
+    std::vector<float> b(static_cast<std::size_t>(h));
+    for (int i = 0; i < h; ++i)
+      b[static_cast<std::size_t>(i)] =
+          (1.f - 2.f * static_cast<float>(u1[static_cast<std::size_t>(i)])) * llr[i] + llr[i + h];
+    return scl_bit_llr(b.data(), h, node_off + h, target, u);
+  }
+}
+
+}  // namespace
+
+void polar_decode_scl(const float* llr_in, int K, int E, int nMax, bool iIL, int list_size,
+                      bvec& out, std::vector<float>* pms) {
+  if (list_size <= 1) {
+    polar_decode_sc(llr_in, K, E, nMax, iIL, out);
+    if (pms) *pms = {0.f};
+    return;
+  }
+
+  PolarInfo info;
+  polar_construct(K, E, nMax, info);
+  const int N = info.N;
+
+  // rate recovery -> mother-code LLRs (identical to SC path)
+  const std::vector<int> jn = polar_subblock_interleave(N);
+  std::vector<float> yllr(static_cast<std::size_t>(N), 0.f);
+  const float kInf = 1000.0f;
+  if (E >= N) {
+    for (int k = 0; k < E; ++k) yllr[static_cast<std::size_t>(k % N)] += llr_in[k];
+  } else if (static_cast<double>(K) / E <= 7.0 / 16.0) {
+    for (int k = 0; k < E; ++k) yllr[static_cast<std::size_t>(N - E + k)] = llr_in[k];
+  } else {
+    for (int k = 0; k < E; ++k) yllr[static_cast<std::size_t>(k)] = llr_in[k];
+    for (int i = E; i < N; ++i) yllr[static_cast<std::size_t>(i)] = kInf;
+  }
+  std::vector<float> llrN(static_cast<std::size_t>(N));
+  for (int i = 0; i < N; ++i) llrN[static_cast<std::size_t>(jn[static_cast<std::size_t>(i)])] = yllr[static_cast<std::size_t>(i)];
+
+  // Standard successive-cancellation list: process bits in natural order 0..N-1. For each bit,
+  // compute its LLR per surviving path (using that path's partial sums), then split/prune.
+  std::vector<SclPath> paths(1);
+  paths[0].u.assign(static_cast<std::size_t>(N), 0);
+  paths[0].pm = 0.f;
+
+  for (int bit = 0; bit < N; ++bit) {
+    const bool frozen = info.frozen[static_cast<std::size_t>(bit)] != 0;
+    const bool is_pc = std::find(info.qPC.begin(), info.qPC.end(), bit) != info.qPC.end();
+
+    if (frozen) {
+      for (auto& p : paths) p.u[static_cast<std::size_t>(bit)] = 0;
+      continue;
+    }
+    (void)is_pc;  // PC bits are decoded as ordinary info bits here (matches the SC decoder)
+
+    // Compute the LLR of this bit for each path and split into 0/1 candidates.
+    std::vector<SclPath> next;
+    next.reserve(paths.size() * 2);
+    for (const auto& p : paths) {
+      const float l = scl_bit_llr(llrN.data(), N, 0, bit, p.u);
+      // PM update (Tal-Vardy): LLR = ln P(u=0)/P(u=1), so bit 0 -> +max(0,-l), bit 1 -> +max(0,+l).
+      const float pm0 = p.pm + std::max(0.f, -l);
+      const float pm1 = p.pm + std::max(0.f, l);
+      SclPath a = p; a.u[static_cast<std::size_t>(bit)] = 0; a.pm = pm0;
+      SclPath b = p; b.u[static_cast<std::size_t>(bit)] = 1; b.pm = pm1;
+      next.push_back(std::move(a));
+      next.push_back(std::move(b));
+    }
+    if (static_cast<int>(next.size()) > list_size) {
+      std::sort(next.begin(), next.end(), [](const SclPath& x, const SclPath& y) { return x.pm < y.pm; });
+      next.resize(static_cast<std::size_t>(list_size));
+    }
+    paths = std::move(next);
+  }
+
+  // Select the best path (smallest PM) and extract info bits.
+  const SclPath& best = paths.front();
+  out.resize(static_cast<std::size_t>(K));
+  const std::vector<int> idx = info_indices_ascending(info);
+  std::vector<int> pi;
+  if (iIL) pi = polar_input_interleave(K);
+  for (int k = 0; k < K; ++k) {
+    const int src = idx[static_cast<std::size_t>(k)];
+    const int dst = iIL ? pi[static_cast<std::size_t>(k)] : k;
+    out[static_cast<std::size_t>(dst)] = best.u[static_cast<std::size_t>(src)];
+  }
+
+  if (pms) {
+    pms->clear();
+    for (const auto& p : paths) pms->push_back(p.pm);
+  }
+}
+
 }  // namespace phy::coding

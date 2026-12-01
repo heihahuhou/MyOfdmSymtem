@@ -78,8 +78,8 @@ void apply_ofdm_json(sim::LinkConfig& cfg, const json::Value& v) {
   const json::Value& mod = v["modulation"];
   if (mod.has("qam")) cfg.qam = nr::qam_from_string(mod["qam"].as_string("16qam"));
   if (mod.has("bit_order")) {
-    const std::string s = mod["bit_order"].as_string("block_i");
-    cfg.bit_order = (s == "interleaved") ? nr::BitOrder::kInterleaved : nr::BitOrder::kBlockI;
+    const std::string s = mod["bit_order"].as_string("interleaved");
+    cfg.bit_order = (s == "block_i") ? nr::BitOrder::kBlockI : nr::BitOrder::kInterleaved;
   }
 
   const json::Value& sw = v["sweep"];
@@ -122,7 +122,7 @@ bool apply_cli(sim::LinkConfig& cfg, const std::map<std::string, std::string>& k
       else if (k == "rnti") cfg.rnti = static_cast<std::uint32_t>(std::stoul(val));
       else if (k == "name") cfg.name = val;
       else if (k == "out") out_dir = val;
-      else if (k == "bit-order") cfg.bit_order = (val == "interleaved") ? nr::BitOrder::kInterleaved : nr::BitOrder::kBlockI;
+      else if (k == "bit-order") cfg.bit_order = (val == "block_i") ? nr::BitOrder::kBlockI : nr::BitOrder::kInterleaved;
       else if (k == "snr") {
         float a = 0, b = 0, c = 0;
         if (std::sscanf(val.c_str(), "%f:%f:%f", &a, &b, &c) != 3) throw std::runtime_error("bad --snr format");

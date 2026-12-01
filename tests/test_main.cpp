@@ -279,6 +279,55 @@ TEST(qam_llr_recovers_bits_without_noise) {
   }
 }
 
+TEST(qam_matches_38_211_table) {
+  // Lock the bit-to-symbol mapping to TS 38.211 5.1 (interleaved: even bits -> I, odd -> Q).
+  // Each entry is a full-symbol bit vector and its expected complex symbol, computed by hand
+  // from the spec formulas:
+  //   QPSK : d = 1/sqrt(2) * [(1-2b0) + j(1-2b1)]
+  //   16QAM: d = 1/sqrt(10)*[(1-2b0)(2-(1-2b2)) + j(1-2b1)(2-(1-2b3))]
+  const auto mod1 = [](const bvec& b, nr::Qam q) {
+    cf out;
+    nr::qam_modulate(b, 1, q, &out, nr::BitOrder::kInterleaved);
+    return out;
+  };
+  const float r2 = 0.70710678f;   // 1/sqrt(2)
+  const float r10 = 0.31622777f;  // 1/sqrt(10)
+
+  // QPSK: all four symbols
+  {
+    struct { std::uint8_t b[2]; cf e; } v[4] = {
+        {{0, 0}, cf(r2, r2)}, {{0, 1}, cf(r2, -r2)},
+        {{1, 0}, cf(-r2, r2)}, {{1, 1}, cf(-r2, -r2)}};
+    for (const auto& t : v) {
+      bvec b{t.b[0], t.b[1]};
+      cf o = mod1(b, nr::Qam::kQPSK);
+      CHECK_NEAR(o.real(), t.e.real(), 1e-6);
+      CHECK_NEAR(o.imag(), t.e.imag(), 1e-6);
+    }
+  }
+
+  // 16QAM: interleaved mapping b0,b1 -> I sign/Q sign, b2 -> I magnitude, b3 -> Q magnitude.
+  // b=[0,0,0,0] -> I=(1-0)*(2-(1-0))=1*1=1, Q=1 -> d=(1+j)/sqrt(10)
+  // b=[0,1,0,0] -> I=1, Q=(1-2*1)*(2-1)=-1 -> d=(1-j)/sqrt(10)
+  // b=[1,0,0,0] -> I=-1, Q=1 -> d=(-1+j)/sqrt(10)
+  // b=[0,0,1,0] -> I=(1)*(2-(1-2*1))=(2-(-1))=3, Q=1 -> d=(3+j)/sqrt(10)
+  // b=[0,0,0,1] -> I=1, Q=(1)*(2-(1-2*1))=3 -> d=(1+3j)/sqrt(10)
+  {
+    struct { std::uint8_t b[4]; cf e; } v[5] = {
+        {{0, 0, 0, 0}, cf(r10, r10)},
+        {{0, 1, 0, 0}, cf(r10, -r10)},
+        {{1, 0, 0, 0}, cf(-r10, r10)},
+        {{0, 0, 1, 0}, cf(3 * r10, r10)},
+        {{0, 0, 0, 1}, cf(r10, 3 * r10)}};
+    for (const auto& t : v) {
+      bvec b{t.b[0], t.b[1], t.b[2], t.b[3]};
+      cf o = mod1(b, nr::Qam::kQAM16);
+      CHECK_NEAR(o.real(), t.e.real(), 1e-6);
+      CHECK_NEAR(o.imag(), t.e.imag(), 1e-6);
+    }
+  }
+}
+
 // ---------------------------------------------------------------- scrambling
 
 TEST(gold_sequence_deterministic_and_seed_dependent) {
@@ -465,6 +514,27 @@ TEST(delay_line_preserves_average_power) {
   for (auto v : y) py += double(std::norm(v));
   // taps normalized to unit total power -> average power preserved
   CHECK_NEAR(py / px, 1.0, 0.08);
+}
+
+TEST(tdl_a_profile_matches_38_901_table) {
+  // Lock TDL-A taps to TR 38.901 Table 7.7.2-1 (23 taps). The first tap has delay 0 but
+  // power -13.4 dB; the strongest tap (0 dB) sits at normalized delay 0.3819. Regression
+  // against the earlier bug where a wrong power vector was carried.
+  const double delays_norm[] = {0,       0.3819, 0.4025, 0.5868, 0.4610, 0.5375, 0.6708, 0.5750,
+                                0.7618, 1.5375, 1.8978, 2.2242, 2.1718, 2.4942, 2.5119, 3.0582,
+                                4.0810, 4.4579, 4.5695, 4.7966, 5.0066, 5.3043, 9.6586};
+  const double powers_db[] = {-13.4, 0.0,   -2.2,  -4.0,  -6.0,  -8.2,  -9.9,  -10.5, -7.5,
+                              -15.9, -6.6,  -16.7, -12.4, -15.2, -10.8, -11.3, -12.7, -16.2,
+                              -18.3, -18.9, -16.6, -19.9, -29.7};
+
+  // 100 ns delay spread -> delays_ns = normalized * 100
+  ch::DelayLineProfile p = ch::profile_tdl_a(100.0, 5.0);
+  CHECK(p.delays_ns.size() == 23);
+  CHECK(p.powers_db.size() == 23);
+  for (int i = 0; i < 23; ++i) {
+    CHECK_NEAR(p.delays_ns[static_cast<std::size_t>(i)], delays_norm[i] * 100.0, 1e-9);
+    CHECK_NEAR(p.powers_db[static_cast<std::size_t>(i)], powers_db[i], 1e-9);
+  }
 }
 
 TEST(ls_estimate_recovers_flat_channel) {
@@ -790,6 +860,38 @@ TEST(polar_encode_decode_roundtrip) {
       for (int i = 0; i < tc.K; ++i) errs += (dec[static_cast<std::size_t>(i)] != msg[static_cast<std::size_t>(i)]);
       if (errs) std::printf("    [polar K%d E%d nv%.2f] errs=%d/%d\n", tc.K, tc.E, tc.noise_var, errs, tc.K);
       CHECK(errs == 0);
+    }
+  }
+}
+
+TEST(polar_scl_decoding) {
+  // SCL must decode correctly with various list sizes; list_size=1 must match SC exactly.
+  const struct { int K; int E; float noise_var; } cases[] = {
+      {36, 108, 0.1f}, {56, 864, 0.2f}, {100, 300, 0.05f}, {132, 256, 0.05f}};
+  rnd::Rng rng(70707);
+  for (const auto& tc : cases) {
+    const float sigma = std::sqrt(tc.noise_var * 0.5f);
+    for (int trial = 0; trial < 3; ++trial) {
+      bvec msg(static_cast<std::size_t>(tc.K));
+      rng.random_bits(msg, static_cast<std::size_t>(tc.K));
+      bvec cw;
+      coding::polar_encode(msg.data(), tc.K, tc.E, 9, true, cw);
+      std::vector<float> llr(static_cast<std::size_t>(tc.E));
+      for (int i = 0; i < tc.E; ++i) {
+        const float x = (cw[static_cast<std::size_t>(i)] == 0) ? 1.0f : -1.0f;
+        const float y = x + sigma * rng.gauss();
+        llr[static_cast<std::size_t>(i)] = 4.0f * y / tc.noise_var;
+      }
+      for (int L : {1, 2, 4, 8}) {
+        bvec dec;
+        std::vector<float> pms;
+        coding::polar_decode_scl(llr.data(), tc.K, tc.E, 9, true, L, dec, &pms);
+        int errs = 0;
+        for (int i = 0; i < tc.K; ++i) errs += (dec[static_cast<std::size_t>(i)] != msg[static_cast<std::size_t>(i)]);
+        if (errs) std::printf("    [scl K%d E%d nv%.2f L%d] errs=%d/%d\n", tc.K, tc.E, tc.noise_var, L, errs, tc.K);
+        CHECK(errs == 0);
+        CHECK(static_cast<int>(pms.size()) <= L);
+      }
     }
   }
 }
@@ -1268,6 +1370,48 @@ TEST(pdcch_re_mapping_and_dmrs) {
   CHECK(max_dev < 1e-5);
 }
 
+TEST(pdcch_interleaved_mapping_matches_38_211) {
+  // Lock the interleaved CCE-to-REG mapping (TS 38.211 7.3.2.2).
+  // Config: n_rb=12, duration=1 -> N_REG=12, bundle size L=2 -> 6 bundles, R=2 -> C=3.
+  // Interleaver f(x) = (r*C + c + n_shift) mod 6 with x = c*R + r, n_shift=0:
+  //   x=0(c=0,r=0)->0, x=1(c=0,r=1)->3, x=2(c=1,r=0)->1,
+  //   x=3(c=1,r=1)->4, x=4(c=2,r=0)->2, x=5(c=2,r=1)->5  => f=[0,3,1,4,2,5].
+  // CCE 0 spans bundles {f(0),f(1),f(2)} = {0,3,1} = REGs {0,1},{6,7},{2,3}.
+  std::vector<int> d, m;
+  nr::pdcch_re_indices(12, 1, 1, 0, d, m, true, /*L=*/2, /*R=*/2, /*n_shift=*/0);
+  CHECK(static_cast<int>(d.size()) == 54);
+  CHECK(static_cast<int>(m.size()) == 18);
+
+  // REG indices used by CCE 0 (duration=1 -> reg = idx/12).
+  std::vector<int> regs;
+  for (int idx : d) regs.push_back(idx / 12);
+  std::sort(regs.begin(), regs.end());
+  regs.erase(std::unique(regs.begin(), regs.end()), regs.end());
+  const std::vector<int> expect_regs = {0, 1, 2, 3, 6, 7};  // bundles {0,3,1}
+  CHECK(regs == expect_regs);
+
+  // Non-interleaved (default) CCE 0 = contiguous REGs 0..5.
+  std::vector<int> d2, m2;
+  nr::pdcch_re_indices(12, 1, 1, 0, d2, m2);
+  CHECK(static_cast<int>(d2.size()) == 54);
+  std::vector<int> regs2;
+  for (int idx : d2) regs2.push_back(idx / 12);
+  std::sort(regs2.begin(), regs2.end());
+  regs2.erase(std::unique(regs2.begin(), regs2.end()), regs2.end());
+  const std::vector<int> expect_regs2 = {0, 1, 2, 3, 4, 5};
+  CHECK(regs2 == expect_regs2);
+
+  // Two interleaved CCEs cover all 12 REGs (bundles f[0..5] = {0,3,1,4,2,5} -> all REGs).
+  std::vector<int> d3, m3;
+  nr::pdcch_re_indices(12, 1, 2, 0, d3, m3, true, 2, 2, 0);
+  CHECK(static_cast<int>(d3.size()) == 108);
+  std::vector<int> regs3;
+  for (int idx : d3) regs3.push_back(idx / 12);
+  std::sort(regs3.begin(), regs3.end());
+  regs3.erase(std::unique(regs3.begin(), regs3.end()), regs3.end());
+  CHECK(static_cast<int>(regs3.size()) == 12);
+}
+
 TEST(uci_triangular_perm_is_bijection) {
   for (int E : {24, 108, 216, 288, 552, 864}) {
     std::vector<int> perm;
@@ -1309,6 +1453,32 @@ TEST(uci_encode_decode_roundtrip) {
   }
 }
 
+TEST(uci_segmentation_roundtrip) {
+  rnd::Rng rng(2025);
+  // Segmentation triggers when A >= 1013, or A >= 360 with E_UCI >= 1088 (38.212 6.3.1.2.1).
+  const struct { int A; int E; } cases[] = {
+      {360, 1088},   // A>=360 & E>=1088 -> 2 segments
+      {360, 1000},   // E < 1088 -> single segment
+      {1013, 2000},  // A>=1013 -> 2 segments
+      {1706, 3000},  // large UCI (2 segments)
+  };
+  for (const auto& tc : cases) {
+    bvec uci;
+    rng.random_bits(uci, static_cast<std::size_t>(tc.A));
+    bvec cw;
+    nr::uci_encode(uci.data(), tc.A, tc.E, cw);
+    CHECK(static_cast<int>(cw.size()) == tc.E);
+
+    std::vector<float> llr(static_cast<std::size_t>(tc.E));
+    for (int i = 0; i < tc.E; ++i)
+      llr[static_cast<std::size_t>(i)] = cw[static_cast<std::size_t>(i)] ? -1000.f : 1000.f;
+
+    bvec out;
+    CHECK(nr::uci_decode(llr.data(), tc.E, tc.A, out));
+    CHECK(out == uci);
+  }
+}
+
 TEST(pucch2_scrambling_and_dmrs) {
   rnd::Rng rng(31);
   bvec bits;
@@ -1325,6 +1495,69 @@ TEST(pucch2_scrambling_and_dmrs) {
   double max_dev = 0;
   for (const auto& v : dmrs) max_dev = std::max(max_dev, std::fabs(double(std::abs(v)) - 1.0));
   CHECK(max_dev < 1e-5);
+}
+
+TEST(pucch0_sequence_and_cyclic_shift) {
+  // Low-PAPR base sequence: unit magnitude, 12 taps.
+  cvec base;
+  nr::pucch_low_papr_base(3, base);
+  CHECK(base.size() == 12);
+  double max_dev = 0;
+  for (const auto& v : base) max_dev = std::max(max_dev, std::fabs(double(std::abs(v)) - 1.0));
+  CHECK(max_dev < 1e-4);
+
+  // Cyclic shift m=6 of base == shift m=0 of the (m0=6) sequence; orthogonality across shifts.
+  cvec s0, s6;
+  nr::pucch_cyclic_shift(base, 0, s0);
+  nr::pucch_cyclic_shift(base, 6, s6);
+  // s6[n] = s0[n] * exp(j*2*pi*6*n/12) = s0[n] * (-1)^n
+  for (int i = 0; i < 12; ++i) {
+    const cf expect = s0[static_cast<std::size_t>(i)] * (i % 2 ? cf(-1.f, 0.f) : cf(1.f, 0.f));
+    CHECK_NEAR(std::abs(s6[static_cast<std::size_t>(i)] - expect), 0.0, 1e-4);
+  }
+
+  // format 0, 1 bit: NACK (0) -> m_cs=0 (same as m0), ACK (1) -> m_cs=6.
+  std::uint8_t nack = 0, ack = 1;
+  cvec f0_nack, f0_ack;
+  nr::pucch0_sequence(&nack, 1, 3, 0, 1, f0_nack);
+  nr::pucch0_sequence(&ack, 1, 3, 0, 1, f0_ack);
+  CHECK(f0_nack.size() == 12 && f0_ack.size() == 12);
+  for (int i = 0; i < 12; ++i) CHECK_NEAR(std::abs(f0_nack[static_cast<std::size_t>(i)] - s0[static_cast<std::size_t>(i)]), 0.0, 1e-4);
+  for (int i = 0; i < 12; ++i) CHECK_NEAR(std::abs(f0_ack[static_cast<std::size_t>(i)] - s6[static_cast<std::size_t>(i)]), 0.0, 1e-4);
+
+  // format 0, 2 bits -> m_cs in {0,3,6,9}; 2 symbols -> 24 taps, each symbol identical.
+  std::uint8_t bits2[2] = {1, 0};  // '10' -> m_cs = 6
+  cvec f0_2;
+  nr::pucch0_sequence(bits2, 2, 3, 0, 2, f0_2);
+  CHECK(f0_2.size() == 24);
+  for (int s = 0; s < 2; ++s)
+    for (int i = 0; i < 12; ++i)
+      CHECK_NEAR(std::abs(f0_2[static_cast<std::size_t>(s * 12 + i)] - s6[static_cast<std::size_t>(i)]), 0.0, 1e-4);
+}
+
+TEST(pucch1_sequence_occ_spread) {
+  cvec base;
+  nr::pucch_low_papr_base(3, base);
+  cvec shifted;
+  nr::pucch_cyclic_shift(base, 6, shifted);  // m0=0, m_cs=6
+
+  // OCC [1, 1] over 2 symbols with d = 1: each symbol = shifted * d * occ[s].
+  const std::vector<cf> occ = {cf(1.f, 0.f), cf(1.f, 0.f)};
+  cvec out;
+  nr::pucch1_sequence(base, 0, 6, cf(1.f, 0.f), occ, out);
+  CHECK(out.size() == 24);
+  for (int s = 0; s < 2; ++s)
+    for (int i = 0; i < 12; ++i)
+      CHECK_NEAR(std::abs(out[static_cast<std::size_t>(s * 12 + i)] - shifted[static_cast<std::size_t>(i)]), 0.0, 1e-4);
+
+  // OCC [1, -1]: symbol 1 is negated -> orthogonal to [1,1] when summed across symbols.
+  const std::vector<cf> occ2 = {cf(1.f, 0.f), cf(-1.f, 0.f)};
+  cvec out2;
+  nr::pucch1_sequence(base, 0, 6, cf(1.f, 0.f), occ2, out2);
+  cf sum(0.f, 0.f);
+  for (int s = 0; s < 2; ++s)
+    for (int i = 0; i < 12; ++i) sum += out[static_cast<std::size_t>(s * 12 + i)] * std::conj(out2[static_cast<std::size_t>(s * 12 + i)]);
+  CHECK_NEAR(std::abs(sum), 0.0, 1e-3);
 }
 
 TEST(prach_preamble_detection_clean) {

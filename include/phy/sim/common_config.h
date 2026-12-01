@@ -15,7 +15,7 @@ struct LinkConfig {
   std::string name{"link"};
   nr::OfdmParams ofdm{};
   nr::Qam qam{nr::Qam::kQAM16};
-  nr::BitOrder bit_order{nr::BitOrder::kBlockI};
+  nr::BitOrder bit_order{nr::BitOrder::kInterleaved};
 
   float snr_start_db{0.f};
   float snr_stop_db{20.f};

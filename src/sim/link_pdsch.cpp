@@ -126,10 +126,12 @@ SweepResult run_pdsch_tdl_sweep(const PdschTdlConfig& cfg, bool verbose) {
           cf eq;
           float nv;
           {
-            const float h2 = std::norm(h_all[static_cast<std::size_t>(k)]);
-            const float denom = h2 + noise_var;
-            eq = std::conj(h_all[static_cast<std::size_t>(k)]) * rx_grid.at(l, k) / denom;
-            nv = noise_var / std::max(h2, 1e-12f);
+            const float h2 = std::max(std::norm(h_all[static_cast<std::size_t>(k)]), 1e-6f);
+            // UNBIASED (ZF) equalizer: eq = conj(h)*rx/h2, post-equalization noise var = sigma2/h2.
+            // The biased MMSE (denom = h2 + sigma2) with the ZF variance inflates LLRs at low SNR
+            // (LLR too optimistic); use the same unbiased path as the SSB/LTE links.
+            eq = std::conj(h_all[static_cast<std::size_t>(k)]) * rx_grid.at(l, k) / h2;
+            nv = noise_var / h2;
           }
           nr::qam_llr(&eq, 1, cfg.qam, nv, &llr[bitpos], cfg.bit_order);
           bitpos += static_cast<std::size_t>(bps);

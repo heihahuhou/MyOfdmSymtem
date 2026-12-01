@@ -41,4 +41,14 @@ void polar_encode(const std::uint8_t* msg, int K, int E, int nMax, bool iIL, bve
 // Returns the K information bits (de-interleaved).
 void polar_decode_sc(const float* llr_in, int K, int E, int nMax, bool iIL, bvec& out);
 
+// Successive-cancellation LIST decoding (SCL) with rate recovery. Maintains `list_size` paths,
+// splitting on each information bit and pruning to the best `list_size` by path metric (PM).
+// Returns the K information bits of the best path (smallest PM). With a CRC appended to the
+// message (CA-SCL) the caller can run SCL and then select the first CRC-passing path among the
+// surviving list; here we return the single best path. Falls back to SC when list_size == 1.
+// Returns the list of (PM, decoded-bits) for the surviving paths, sorted by PM ascending, so
+// the caller can CRC-prune; `best` is out[0].
+void polar_decode_scl(const float* llr_in, int K, int E, int nMax, bool iIL, int list_size,
+                      bvec& out, std::vector<float>* pms = nullptr);
+
 }  // namespace phy::coding

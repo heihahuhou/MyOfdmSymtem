@@ -120,29 +120,29 @@ g=1 s=0 hi=1 → 索引 12..23 = [0,1,0,1,1,1,0,0,0,1,0,0]   ← 完全相同
 
 | # | 问题 | 所属 | 说明 |
 |---|---|---|---|
-| 1 | ~~PDCCH REG 集合与交织器~~ ✅ 已解决（v0.7.3） | M3(NR)+M4(LTE) | LTE 侧集合算术、PCFICH/PHICH 归属、32 列交织器均已实现并对齐参考；NR 侧仍只实现非交织映射 |
-| 2 | **QAM 位映射顺序未锁定** | M0 | `kBlockI` / `kInterleaved` 未用标准向量确认，可能整体影响 LLR 与解调 |
-| 3 | **TDL-A 抽头数值未核验** | M1 | 未对 38.901 Table 7.7.2-1 逐项核对，衰落曲线可能有偏差 |
-| 4 | **PDSCH/PUSCH 均衡不一致** | M3/M4 | 仍为"有偏 MMSE + ZF 方差"，低 SNR 下 LLR 偏乐观（SSB 路径已修正为无偏） |
+| 1 | ~~PDCCH REG 集合与交织器~~ ✅ 已解决（v0.7.3） | M3(NR)+M4(LTE) | LTE 侧集合算术、PCFICH/PHICH 归属、32 列交织器均已实现并对齐参考；NR 侧交织映射也已补上（见 #5） |
+| 2 | ~~QAM 位映射顺序未锁定~~ ✅ 已解决 | M0 | 默认改为 `kInterleaved`（符合 38.211 §5.1：偶数位→I、奇数位→Q），加标准向量测试 `qam_matches_38_211_table` 锁定 |
+| 3 | ~~TDL-A 抽头数值未核验~~ ✅ 已解决 | M1 | 对照 38.901 Table 7.7.2-1 修正功率向量（原功率全错，正确为 {-13.4, 0, -2.2, -4, ...}），加测试 `tdl_a_profile_matches_38_901_table` |
+| 4 | ~~PDSCH/PUSCH 均衡不一致~~ ✅ 已解决 | M3/M4 | `link_pdsch.cpp` / `link_pdsch_coded.cpp` 的有偏 MMSE 已改为无偏 ZF（`conj(h)*rx/h2` + `noise_var/h2`），与 SSB/LTE 路径一致 |
 
 ### 6.2 未实现的功能（非阻塞）
 
 | # | 问题 | 所属 | 说明 |
 |---|---|---|---|
-| 5 | **NR PUCCH format 0/1/3/4** | M3 | 只实现 format 2（Polar 路径） |
-| 6 | **LTE PUCCH format 2/2a/2b/3** | M4 | 只实现 format 1/1a/1b |
-| 7 | **UCI 分段（A ≥ 360）** | M3 | 只实现 A ∈ [12,360) 的单块 Polar 路径（代码中显式抛异常） |
+| 5 | ~~NR PDCCH REG 交织映射~~ ✅ 已解决 | M3 | `pdcch_re_indices` 增加 `interleaved`/`L`/`R`/`n_shift` 参数，按 38.211 §7.3.2.2 实现 REG bundle 交织，加测试 `pdcch_interleaved_mapping_matches_38_211` |
+| 6 | ~~NR PUCCH format 0/1~~ ✅ 已解决（部分） | M3 | 已实现 format 0/1 的低 PAPR 基序列 + 循环移位 + OCC（`pucch0_sequence`/`pucch1_sequence`），加测试；format 3/4（DFT-s-OFDM）仍未实现 |
+| 7 | ~~UCI 分段（A ≥ 360）~~ ✅ 已解决 | M3 | `uci_encode`/`uci_decode` 支持 A≥1013 或 (A≥360 且 E≥1088) 时的 2 段分段（每段 CRC11），加测试 `uci_segmentation_roundtrip` |
 | 8 | **PRACH 限制集** | M3 | 只实现非限制循环移位集；高速场景需限制集重排 |
 | 9 | **LTE PRACH 逻辑根序列索引表** | M4 | 缺 36.211 Table 5.7.2-4（838 项）与 N_CS 配置表，目前直接给定根索引 u |
 | 10 | **NR PDCCH / PBCH 的 DM-RS 精确 c_init** | M3 | 用自洽 Gold 序列代替 38.211 7.4.1.3.2 / 7.4.1.4.1 的精确初始化 |
 | 11 | **LTE PBCH 端到端链路** | M4 | 只有传输信道 + 资源映射，未接成 BLER 仿真 |
-| 12 | **PCFICH / PHICH 未接入链路仿真** | M4 | 各自符号生成已验证，但未组成完整控制信道链路 |
+| 12 | ~~PCFICH / PHICH 未接入链路仿真~~ ✅ 已解决 | M4 | PHICH 链路仿真已加（`link_phich`，多信道 + Ng/duration 参数化），见 commit c00417a |
 
 ### 6.3 影响性能的（不影响正确性）
 
 | # | 问题 | 说明 |
 |---|---|---|
-| 13 | Polar 只有 SC，无 SCL | 约 0.5~1 dB |
+| 13 | ~~Polar 只有 SC，无 SCL~~ ✅ 已解决 | `polar_decode_scl` 已实现（list 译码 + PM 剪枝），约 0.5~1 dB 增益潜力；默认链路仍用 SC，CA-SCL 可选 |
 | 14 | 仿真单线程 | 大扫描慢（M6 计划加 OpenMP） |
 | 15 | 无 AVX2/AVX512 向量化 | 同上 |
 

@@ -68,23 +68,56 @@ void pdcch_descramble_llr(fvec& llr, int nid, int nrnti) {
 }
 
 void pdcch_re_indices(int n_rb, int duration, int al, int cce_start, std::vector<int>& data_idx,
-                      std::vector<int>& dmrs_idx) {
+                      std::vector<int>& dmrs_idx, bool interleaved, int L, int R, int n_shift) {
   static const int kDataSc[9] = {0, 2, 3, 4, 6, 7, 8, 10, 11};
   static const int kDmrsSc[3] = {1, 5, 9};
   const int n_sc = 12 * n_rb;
+  const int n_reg = n_rb * duration;  // N_REG^CORESET
   data_idx.clear();
   dmrs_idx.clear();
   data_idx.reserve(static_cast<std::size_t>(al) * 54);
   dmrs_idx.reserve(static_cast<std::size_t>(al) * 18);
+
+  // Non-interleaved: L = 6, f(x) = x (CCE j occupies REGs 6j .. 6j+5 contiguously).
+  const int bundle_size = interleaved ? L : 6;
+  const int n_bundles = n_reg / bundle_size;  // N_REG^CORESET / L
+
+  const int regs_per_cce = 6;                 // 1 CCE = 6 REGs
+  const int bundles_per_cce = regs_per_cce / bundle_size;  // 6/L
+
+  // Precompute the interleaver f(x) for x in [0, n_bundles) when interleaved.
+  std::vector<int> f;
+  if (interleaved) {
+    if (n_reg % bundle_size != 0)
+      throw std::runtime_error("pdcch_re_indices: N_REG_CORESET must be a multiple of the bundle size");
+    // C = N_REG^CORESET / (L * R); must be integer (UE is not expected to handle otherwise).
+    if (n_bundles % R != 0)
+      throw std::runtime_error("pdcch_re_indices: interleaver C = N_REG/(L*R) is not an integer");
+    const int C = n_bundles / R;
+    f.resize(static_cast<std::size_t>(n_bundles));
+    for (int x = 0; x < n_bundles; ++x) {
+      const int c = x / R;   // x = c*R + r
+      const int r = x % R;
+      int idx = (r * C + c + n_shift) % n_bundles;
+      if (idx < 0) idx += n_bundles;
+      f[static_cast<std::size_t>(x)] = idx;
+    }
+  }
+
   for (int c = 0; c < al; ++c) {
     const int cce = cce_start + c;
-    for (int r = 0; r < 6; ++r) {
-      const int reg = cce * 6 + r;      // time-first REG index
-      const int sym = reg / n_rb;
-      const int rb = reg % n_rb;
-      if (sym >= duration) throw std::runtime_error("pdcch_re_indices: aggregation exceeds CORESET");
-      for (int i = 0; i < 9; ++i) data_idx.push_back(sym * n_sc + rb * 12 + kDataSc[i]);
-      for (int i = 0; i < 3; ++i) dmrs_idx.push_back(sym * n_sc + rb * 12 + kDmrsSc[i]);
+    for (int b = 0; b < bundles_per_cce; ++b) {
+      // bundle index within this CCE's span: 6j/L + b, mapped through f (or identity)
+      const int x = cce * bundles_per_cce + b;
+      const int bundle = interleaved ? f[static_cast<std::size_t>(x)] : x;
+      for (int e = 0; e < bundle_size; ++e) {
+        const int reg = bundle * bundle_size + e;  // time-first REG index
+        const int sym = reg / n_rb;
+        const int rb = reg % n_rb;
+        if (sym >= duration) throw std::runtime_error("pdcch_re_indices: aggregation exceeds CORESET");
+        for (int i = 0; i < 9; ++i) data_idx.push_back(sym * n_sc + rb * 12 + kDataSc[i]);
+        for (int i = 0; i < 3; ++i) dmrs_idx.push_back(sym * n_sc + rb * 12 + kDmrsSc[i]);
+      }
     }
   }
 }
