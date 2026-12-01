@@ -31,11 +31,12 @@ if (-not (Get-Command g++ -ErrorAction SilentlyContinue)) {
 
 $includeDir = Join-Path $root 'include'
 $cxxflags = @('-std=c++20', "-I$includeDir", '-Wall', '-Wextra', '-Wno-unused-parameter')
-$ldflags = @('-fopenmp', '-static-libgcc', '-static-libstdc++')
+# std::thread-based parallelism needs no OpenMP; keep the binaries free of libgomp.
+$ldflags = @('-static-libgcc', '-static-libstdc++')
 if ($Cfg -eq 'Release') {
-  $cxxflags += @('-O3', '-march=native', '-fopenmp', '-DNDEBUG')
+  $cxxflags += @('-O3', '-march=native', '-DNDEBUG')
 } else {
-  $cxxflags += @('-O0', '-g3', '-fopenmp', '-fsanitize=address')
+  $cxxflags += @('-O0', '-g3', '-fsanitize=address')
   $ldflags += @('-fsanitize=address')
 }
 
@@ -65,13 +66,35 @@ function Invoke-Gxx {
   return @{ code = $code; text = $warn }
 }
 
+# Header dependency tracking: g++ -MMD writes "<obj>.d" (Makefile-style: "obj.o: src.cpp a.h b.h",
+# with backslash line continuations). If any listed header is newer than the object, rebuild.
+function Test-HeaderDepsNewer($obj, $depFile) {
+  if (-not (Test-Path $depFile)) { return $false }
+  $objTime = (Get-Item $obj).LastWriteTime
+  $raw = ((Get-Content $depFile -Raw) -replace "\\\r?\n", ' ')
+  foreach ($tok in ([regex]::Split($raw, '(?<!\\)\s+'))) {
+    if (-not $tok) { continue }
+    $p = ($tok -replace '\\ ', ' ').TrimEnd(':')
+    if ($p -like '*.o' -or $p -like '*.cpp') { continue }   # link target and source itself
+    if ((Test-Path $p) -and ((Get-Item $p).LastWriteTime -gt $objTime)) { return $true }
+  }
+  return $false
+}
+
 foreach ($src in $libSrcs) {
   $rel = $src.Substring($root.Length).TrimStart('\', '/')
   $objName = ($rel -replace '[\\/]', '_') -replace '\.cpp$', '.o'
   $obj = Join-Path $objCache $objName
   $objFiles += $obj
-  if ((Test-Path $obj) -and ((Get-Item $obj).LastWriteTime -gt (Get-Item $src).LastWriteTime)) { continue }
-  $r = Invoke-Gxx ($cxxflags + @('-c', $src, '-o', $obj))
+  $depFile = $obj + '.d'
+  $needsBuild = -not (Test-Path $obj)
+  if (-not $needsBuild) {
+    $objTime = (Get-Item $obj).LastWriteTime
+    if ((Get-Item $src).LastWriteTime -gt $objTime) { $needsBuild = $true }
+    elseif (Test-HeaderDepsNewer $obj $depFile) { $needsBuild = $true }
+  }
+  if (-not $needsBuild) { continue }
+  $r = Invoke-Gxx ($cxxflags + @('-c', $src, '-o', $obj, '-MMD', '-MF', $depFile))
   if ($r.code -ne 0) {
     Write-Host ("COMPILE FAILED: {0}" -f $src) -ForegroundColor Red
     Write-Host $r.text -ForegroundColor Red
