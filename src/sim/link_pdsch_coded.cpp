@@ -19,6 +19,7 @@
 #include "phy/nr/dmrs.h"
 #include "phy/nr/modulation.h"
 #include "phy/nr/sequence.h"
+#include "phy/sim/parallel.h"
 
 namespace phy::sim {
 
@@ -78,16 +79,12 @@ SweepResult run_pdsch_coded_sweep(const PdschCodedConfig& cfg, bool verbose) {
   res.n_rb = cfg.ofdm.n_rb;
   res.n_sym = n_sym;
 
-  rnd::Rng rng(cfg.seed);
   const std::size_t half = static_cast<std::size_t>(n_sc) / 2;
 
   std::vector<int> E_c(static_cast<std::size_t>(seg.C));
   for (int c = 0; c < seg.C; ++c) E_c[static_cast<std::size_t>(c)] = per_cb_E(c, seg.C, G, Qm);
 
-  nr::OfdmGrid tx_grid, rx_grid;
-  cvec time_sig, tx_pilots, rx_pilots, h_pilots, h_smooth, h_all;
-  bvec tb, tb_crc, scr;
-  std::vector<bvec> cbs, cws, dec_cbs;
+  const int n_threads = resolve_threads(cfg.n_threads);
 
   const auto t0 = std::chrono::steady_clock::now();
 
@@ -97,30 +94,42 @@ SweepResult run_pdsch_coded_sweep(const PdschCodedConfig& cfg, bool verbose) {
     const float noise_var = ch::noise_var_from_snr_db(snr_db);
     const float time_noise = ch::time_noise_from_re_noise(noise_var, cfg.ofdm.n_fft);
 
-    rng.seed(cfg.seed + static_cast<std::uint64_t>(ip) * 7919u);
     const bool fading = (cfg.channel != "awgn");
-    std::optional<ch::DelayLineChannel> chan;
-    if (fading && cfg.fade_mode != "per_slot")
-      chan.emplace(ch::profile_from_name(cfg.channel, cfg.doppler_hz, cfg.delay_spread_ns), cfg.ofdm.sample_rate_hz(), rng);
 
     std::uint64_t slots = 0, block_errors = 0, total_tx = 0;
     while (slots < static_cast<std::uint64_t>(cfg.min_slots)) {
-      // ---- encode TB once ----
-      rng.random_bits(tb, static_cast<std::size_t>(A));
-      tb_crc = tb;
-      coding::crc_append(tb_crc, coding::CrcType::CRC24A);
-      coding::ldpc_segment(tb_crc.data(), B, bgn, cbs);
-      cws.resize(static_cast<std::size_t>(seg.C));
-      for (int c = 0; c < seg.C; ++c)
-        coding::ldpc_encode(cbs[static_cast<std::size_t>(c)].data(), seg.K, bgn, cws[static_cast<std::size_t>(c)]);
+      std::vector<std::uint64_t> slot_err(static_cast<std::size_t>(kSlotChunk), 0);
+      std::vector<std::uint64_t> slot_tx(static_cast<std::size_t>(kSlotChunk), 0);
+      parallel_for(n_threads, kSlotChunk, [&](std::uint64_t ci) {
+        const std::uint64_t slot = slots + ci;
+        rnd::Rng rng(slot_seed(cfg.seed, static_cast<std::uint64_t>(ip), slot));
+        nr::OfdmGrid tx_grid, rx_grid;
+        cvec time_sig, tx_pilots, rx_pilots, h_pilots, h_smooth, h_all;
+        bvec tb, tb_crc, scr;
+        std::vector<bvec> cbs, cws, dec_cbs;
+        // Every slot gets an independent channel realization (block fading), seeded by the
+        // per-slot RNG; HARQ retransmissions of one TB share that realization.
+        std::optional<ch::DelayLineChannel> chan;
+        if (fading)
+          chan.emplace(ch::profile_from_name(cfg.channel, cfg.doppler_hz, cfg.delay_spread_ns),
+                       cfg.ofdm.sample_rate_hz(), rng);
 
-      // LLR accumulation buffers (full codeword per CB), for HARQ soft combining
-      const int Nfull = coding::ldpc_params(bgn, seg.K).N;
-      std::vector<fvec> accum(static_cast<std::size_t>(seg.C), fvec(static_cast<std::size_t>(Nfull), 0.0f));
+        // ---- encode TB once ----
+        rng.random_bits(tb, static_cast<std::size_t>(A));
+        tb_crc = tb;
+        coding::crc_append(tb_crc, coding::CrcType::CRC24A);
+        coding::ldpc_segment(tb_crc.data(), B, bgn, cbs);
+        cws.resize(static_cast<std::size_t>(seg.C));
+        for (int c = 0; c < seg.C; ++c)
+          coding::ldpc_encode(cbs[static_cast<std::size_t>(c)].data(), seg.K, bgn, cws[static_cast<std::size_t>(c)]);
 
-      bool success = false;
-      int tx_used = 0;
-      for (int t = 0; t <= cfg.max_retx && !success; ++t) {
+        // LLR accumulation buffers (full codeword per CB), for HARQ soft combining
+        const int Nfull = coding::ldpc_params(bgn, seg.K).N;
+        std::vector<fvec> accum(static_cast<std::size_t>(seg.C), fvec(static_cast<std::size_t>(Nfull), 0.0f));
+
+        bool success = false;
+        int tx_used = 0;
+        for (int t = 0; t <= cfg.max_retx && !success; ++t) {
         const int rv = t % 4;
         ++tx_used;
 
@@ -134,7 +143,7 @@ SweepResult run_pdsch_coded_sweep(const PdschCodedConfig& cfg, bool verbose) {
           coded.insert(coded.end(), rm.begin(), rm.end());
         }
         scr = coded;
-        nr::nr_scramble(scr, nr::c_init_rnti(cfg.rnti, 0, static_cast<std::uint32_t>(slots & 0x3FFFu)));
+        nr::nr_scramble(scr, nr::c_init_rnti(cfg.rnti, 0, static_cast<std::uint32_t>(slot & 0x3FFFu)));
 
         tx_grid.resize(n_sym, n_sc);
         for (auto& v : tx_grid.data) v = cf(0.f, 0.f);
@@ -142,7 +151,7 @@ SweepResult run_pdsch_coded_sweep(const PdschCodedConfig& cfg, bool verbose) {
           pusch_dmrs_full(n_sc, tx_pilots);
           for (int k = 0; k < n_sc; ++k) tx_grid.at(l0, k) = tx_pilots[static_cast<std::size_t>(k)];
         } else {
-          nr::pdsch_dmrs_type1(nr::DmrsConfig{0, 0, l0}, static_cast<int>(slots), n_sc, tx_pilots);
+          nr::pdsch_dmrs_type1(nr::DmrsConfig{0, 0, l0}, static_cast<int>(slot), n_sc, tx_pilots);
           for (std::size_t m = 0; m < half; ++m) tx_grid.at(l0, static_cast<int>(2 * m)) = tx_pilots[m];
         }
         {
@@ -174,8 +183,6 @@ SweepResult run_pdsch_coded_sweep(const PdschCodedConfig& cfg, bool verbose) {
         }
 
         // ---- channel ----
-        if (fading && cfg.fade_mode == "per_slot")
-          chan.emplace(ch::profile_from_name(cfg.channel, cfg.doppler_hz, cfg.delay_spread_ns), cfg.ofdm.sample_rate_hz(), rng);
         nr::ofdm_modulate(cfg.ofdm, tx_grid, time_sig);
         if (fading) chan->process(time_sig);
         ch::add_awgn(time_sig, time_noise, rng);
@@ -236,7 +243,7 @@ SweepResult run_pdsch_coded_sweep(const PdschCodedConfig& cfg, bool verbose) {
         }
         // de-scramble
         {
-          nr::GoldSequence g(nr::c_init_rnti(cfg.rnti, 0, static_cast<std::uint32_t>(slots & 0x3FFFu)));
+          nr::GoldSequence g(nr::c_init_rnti(cfg.rnti, 0, static_cast<std::uint32_t>(slot & 0x3FFFu)));
           for (std::size_t i = 0; i < llr.size(); ++i)
             if (g.next()) llr[i] = -llr[i];
         }
@@ -261,11 +268,16 @@ SweepResult run_pdsch_coded_sweep(const PdschCodedConfig& cfg, bool verbose) {
         bvec rec;
         coding::ldpc_desegment(dec_cbs, B, bgn, rec);
         if (coding::crc_check(rec, coding::CrcType::CRC24A)) success = true;
-      }
+        }
 
-      if (!success) ++block_errors;
-      total_tx += static_cast<std::uint64_t>(tx_used);
-      ++slots;
+        slot_err[static_cast<std::size_t>(ci)] = success ? 0 : 1;
+        slot_tx[static_cast<std::size_t>(ci)] = static_cast<std::uint64_t>(tx_used);
+      });
+      for (std::uint64_t ci = 0; ci < kSlotChunk; ++ci) {
+        block_errors += slot_err[static_cast<std::size_t>(ci)];
+        total_tx += slot_tx[static_cast<std::size_t>(ci)];
+      }
+      slots += kSlotChunk;
     }
 
     SweepPoint p;

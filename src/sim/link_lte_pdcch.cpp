@@ -17,6 +17,7 @@
 #include "phy/lte/ofdm.h"
 #include "phy/lte/pdsch.h"
 #include "phy/nr/modulation.h"
+#include "phy/sim/parallel.h"
 
 namespace phy::sim {
 
@@ -58,9 +59,17 @@ SweepResult run_lte_pdcch_sweep(const LtePdcchConfig& cfg, bool verbose) {
   res.n_rb = cfg.ofdm.n_rb;
   res.n_sym = n_sym;
 
-  rnd::Rng rng(cfg.seed);
-  phy::lte::LteGrid tx_grid, rx_grid;
-  cvec time_sig;
+  const int n_threads = resolve_threads(cfg.n_threads);
+
+  // All candidate RE sets are deterministic and shared read-only by the workers.
+  std::vector<int> reTrue;
+  cce_re_list(p, cfg.n_cell_id, cfg.n_pdcch_sym, regs, pcfich_regs, phich_regs, 0, cfg.true_al, reTrue);
+  if (static_cast<int>(reTrue.size()) * 2 != cfg.true_al * 9 * 4 * 2)
+    throw std::runtime_error("lte_pdcch: RE/bit count mismatch");
+  std::vector<std::vector<int>> re_by_al(9);
+  for (int al : {1, 2, 4, 8})
+    if (al <= total_cces)
+      cce_re_list(p, cfg.n_cell_id, cfg.n_pdcch_sym, regs, pcfich_regs, phich_regs, 0, al, re_by_al[static_cast<std::size_t>(al)]);
 
   std::vector<int> crsIdx;
   cvec crsSym;
@@ -76,29 +85,31 @@ SweepResult run_lte_pdcch_sweep(const LtePdcchConfig& cfg, bool verbose) {
     const float noise_var = ch::noise_var_from_snr_db(snr_db);
     const float time_noise = noise_var / static_cast<float>(p.n_fft);
 
-    rng.seed(cfg.seed + static_cast<std::uint64_t>(ip) * 7919u);
     const bool fading = (cfg.channel != "awgn");
-    std::optional<ch::DelayLineChannel> chan;
-    if (fading)
-      chan.emplace(ch::profile_from_name(cfg.channel, cfg.doppler_hz, cfg.delay_spread_ns), p.sample_rate_hz(), rng);
 
     std::uint64_t trials = 0, miss = 0;
 
     while (trials < static_cast<std::uint64_t>(cfg.min_slots)) {
-      // ---- TX ----
-      bvec dci;
-      rng.random_bits(dci, static_cast<std::size_t>(cfg.dci_len));
+      std::vector<std::uint64_t> slot_miss(static_cast<std::size_t>(kSlotChunk), 0);
+      parallel_for(n_threads, kSlotChunk, [&](std::uint64_t ci) {
+        const std::uint64_t slot = trials + ci;
+        rnd::Rng rng(slot_seed(cfg.seed, static_cast<std::uint64_t>(ip), slot));
+        phy::lte::LteGrid tx_grid, rx_grid;
+        cvec time_sig;
+        std::optional<ch::DelayLineChannel> chan;
+        if (fading)
+          chan.emplace(ch::profile_from_name(cfg.channel, cfg.doppler_hz, cfg.delay_spread_ns),
+                       p.sample_rate_hz(), rng);
+
+        // ---- TX ----
+        bvec dci;
+        rng.random_bits(dci, static_cast<std::size_t>(cfg.dci_len));
       bvec cw;
       phy::lte::lte_dci_encode(dci.data(), cfg.dci_len, cfg.rnti, Etrue, cw);
       phy::lte::lte_pdcch_scramble(cw, cfg.n_cell_id, 0);
 
       cvec sym(static_cast<std::size_t>(cw.size()) / 2);
       nr::qam_modulate(cw, sym.size(), nr::Qam::kQPSK, sym.data());
-
-      std::vector<int> reTrue;
-      cce_re_list(p, cfg.n_cell_id, cfg.n_pdcch_sym, regs, pcfich_regs, phich_regs, 0, cfg.true_al, reTrue);
-      if (static_cast<int>(reTrue.size()) * 2 != Etrue)
-        throw std::runtime_error("lte_pdcch: RE/bit count mismatch");
 
       tx_grid.resize(n_sym, n_sc);
       for (std::size_t i = 0; i < sym.size(); ++i)
@@ -145,8 +156,7 @@ SweepResult run_lte_pdcch_sweep(const LtePdcchConfig& cfg, bool verbose) {
       bool found = false;
       for (int al : {1, 2, 4, 8}) {
         if (al > total_cces) continue;
-        std::vector<int> re;
-        cce_re_list(p, cfg.n_cell_id, cfg.n_pdcch_sym, regs, pcfich_regs, phich_regs, 0, al, re);
+        const std::vector<int>& re = re_by_al[static_cast<std::size_t>(al)];
         const int E = static_cast<int>(re.size()) * 2;
         std::vector<float> llr(static_cast<std::size_t>(E));
         std::size_t bitpos = 0;
@@ -166,8 +176,10 @@ SweepResult run_lte_pdcch_sweep(const LtePdcchConfig& cfg, bool verbose) {
           break;
         }
       }
-      if (!found) ++miss;
-      ++trials;
+      if (!found) slot_miss[static_cast<std::size_t>(ci)] = 1;
+      });
+      for (std::uint64_t ci = 0; ci < kSlotChunk; ++ci) miss += slot_miss[static_cast<std::size_t>(ci)];
+      trials += kSlotChunk;
     }
 
     SweepPoint sp;

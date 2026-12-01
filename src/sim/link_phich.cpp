@@ -26,6 +26,7 @@
 #include "phy/lte/ofdm.h"
 #include "phy/lte/pdsch.h"
 #include "phy/nr/sequence.h"
+#include "phy/sim/parallel.h"
 
 namespace phy::sim {
 
@@ -89,9 +90,7 @@ SweepResult run_phich_sweep(const PhichConfig& cfg, bool verbose) {
   res.n_rb = cfg.ofdm.n_rb;
   res.n_sym = n_sym;
 
-  rnd::Rng rng(cfg.seed);
-  phy::lte::LteGrid tx_grid, rx_grid;
-  cvec time_sig;
+  const int n_threads = resolve_threads(cfg.n_threads);
 
   std::vector<int> crsIdx;
   cvec crsSym;
@@ -115,17 +114,24 @@ SweepResult run_phich_sweep(const PhichConfig& cfg, bool verbose) {
     const float noise_var = ch::noise_var_from_snr_db(snr_db);
     const float time_noise = noise_var / static_cast<float>(p.n_fft);
 
-    rng.seed(cfg.seed + static_cast<std::uint64_t>(ip) * 7919u);
     const bool fading = (cfg.channel != "awgn");
-    std::optional<ch::DelayLineChannel> chan;
-    if (fading)
-      chan.emplace(ch::profile_from_name(cfg.channel, cfg.doppler_hz, cfg.delay_spread_ns), p.sample_rate_hz(), rng);
 
     std::uint64_t trials = 0, errs = 0;
 
     while (trials < static_cast<std::uint64_t>(cfg.min_slots)) {
-      // ---- TX: build the subframe grid ----
-      tx_grid.resize(n_sym, n_sc);
+      std::vector<std::uint64_t> slot_err(static_cast<std::size_t>(kSlotChunk), 0);
+      parallel_for(n_threads, kSlotChunk, [&](std::uint64_t ci) {
+        const std::uint64_t slot = trials + ci;
+        rnd::Rng rng(slot_seed(cfg.seed, static_cast<std::uint64_t>(ip), slot));
+        phy::lte::LteGrid tx_grid, rx_grid;
+        cvec time_sig;
+        // Independent channel realization per slot (block fading).
+        std::optional<ch::DelayLineChannel> chan;
+        if (fading)
+          chan.emplace(ch::profile_from_name(cfg.channel, cfg.doppler_hz, cfg.delay_spread_ns), p.sample_rate_hz(), rng);
+
+        // ---- TX: build the subframe grid ----
+        tx_grid.resize(n_sym, n_sc);
       // random HI per PHICH per trial (exercises both ACK and NACK detection)
       std::vector<int> hi(static_cast<std::size_t>(cfg.channels.size()));
       {
@@ -197,8 +203,9 @@ SweepResult run_phich_sweep(const PhichConfig& cfg, bool verbose) {
 
       static const int kW[4][4] = {{1, 1, 1, 1}, {1, -1, 1, -1}, {1, 1, -1, -1}, {1, -1, -1, 1}};
 
-      for (std::size_t ci = 0; ci < cfg.channels.size(); ++ci) {
-        const auto& ch = cfg.channels[ci];
+      std::uint64_t local_err = 0;
+      for (std::size_t ch_idx = 0; ch_idx < cfg.channels.size(); ++ch_idx) {
+        const auto& ch = cfg.channels[ch_idx];
         const auto& re = group_re[static_cast<std::size_t>(ch.group_index)];
         // Equalise (1-tap MMSE) and despread: m = sum_i eq_i * conj(u) * w[i%4] * (1-2c[i]).
         // With u = (1+j)/sqrt(2), conj(u) * eq removes the BPSK rotation; the result's real
@@ -217,9 +224,12 @@ SweepResult run_phich_sweep(const PhichConfig& cfg, bool verbose) {
         // m = 12*(1-2*hi) (+j for the Q branch), a negative decision means hi = 1.
         const float decision = (ch.seq_index >= 4) ? m.imag() : m.real();
         const int detected = (decision < 0.f) ? 1 : 0;
-        if (detected != hi[ci]) ++errs;
+        if (detected != hi[ch_idx]) ++local_err;
       }
-      ++trials;
+        slot_err[static_cast<std::size_t>(ci)] = local_err;
+      });
+      for (std::uint64_t ci = 0; ci < kSlotChunk; ++ci) errs += slot_err[static_cast<std::size_t>(ci)];
+      trials += kSlotChunk;
     }
 
     SweepPoint sp;

@@ -17,6 +17,7 @@
 #include "phy/nr/ofdm.h"
 #include "phy/nr/pbch.h"
 #include "phy/nr/ssb.h"
+#include "phy/sim/parallel.h"
 
 namespace phy::sim {
 
@@ -62,9 +63,7 @@ SweepResult run_ssb_search_sweep(const SsbSearchConfig& cfg, bool verbose) {
   res.n_rb = cfg.ofdm.n_rb;
   res.n_sym = cfg.ofdm.n_sym;
 
-  rnd::Rng rng(cfg.seed);
-  nr::OfdmGrid tx_grid, rx_grid;
-  cvec time_sig;
+  const int n_threads = resolve_threads(cfg.n_threads);
 
   const auto t0 = std::chrono::steady_clock::now();
   const int n_points = static_cast<int>(std::round((cfg.snr_stop_db - cfg.snr_start_db) / cfg.snr_step_db)) + 1;
@@ -78,16 +77,23 @@ SweepResult run_ssb_search_sweep(const SsbSearchConfig& cfg, bool verbose) {
     const float noise_var = ch::noise_var_from_snr_db(snr_db);
     const float time_noise = ch::time_noise_from_re_noise(noise_var, cfg.ofdm.n_fft);
 
-    rng.seed(cfg.seed + static_cast<std::uint64_t>(ip) * 7919u);
     const bool fading = (cfg.channel != "awgn");
-    std::optional<ch::DelayLineChannel> chan;
-    if (fading)
-      chan.emplace(ch::profile_from_name(cfg.channel, cfg.doppler_hz, cfg.delay_spread_ns), cfg.ofdm.sample_rate_hz(), rng);
 
     std::uint64_t trials = 0, fails = 0;
     while (trials < static_cast<std::uint64_t>(cfg.min_slots)) {
-      // ---- TX: SSB grid (PSS at sym 0, SSS at sym 2; PBCH left empty) ----
-      tx_grid.resize(cfg.ofdm.n_sym, n_sc);
+      std::vector<std::uint64_t> slot_fail(static_cast<std::size_t>(kSlotChunk), 0);
+      parallel_for(n_threads, kSlotChunk, [&](std::uint64_t ci) {
+        const std::uint64_t slot = trials + ci;
+        rnd::Rng rng(slot_seed(cfg.seed, static_cast<std::uint64_t>(ip), slot));
+        nr::OfdmGrid tx_grid, rx_grid;
+        cvec time_sig;
+        std::optional<ch::DelayLineChannel> chan;
+        if (fading)
+          chan.emplace(ch::profile_from_name(cfg.channel, cfg.doppler_hz, cfg.delay_spread_ns),
+                       cfg.ofdm.sample_rate_hz(), rng);
+
+        // ---- TX: SSB grid (PSS at sym 0, SSS at sym 2; PBCH left empty) ----
+        tx_grid.resize(cfg.ofdm.n_sym, n_sc);
       for (auto& v : tx_grid.data) v = cf(0.f, 0.f);
       nr::ssb_place_pss_sss(cfg.true_ncellid, tx_grid, 0, kSsbScOffset);
 
@@ -103,8 +109,10 @@ SweepResult run_ssb_search_sweep(const SsbSearchConfig& cfg, bool verbose) {
         sss_rx[static_cast<std::size_t>(n)] = rx_grid.at(2, kSsbScOffset + n);
       }
       const nr::CellIdResult r = nr::ssb_detect_cell_id(pss_rx, sss_rx);
-      if (r.ncellid != cfg.true_ncellid) ++fails;
-      ++trials;
+      slot_fail[static_cast<std::size_t>(ci)] = (r.ncellid != cfg.true_ncellid) ? 1 : 0;
+      });
+      for (std::uint64_t ci = 0; ci < kSlotChunk; ++ci) fails += slot_fail[static_cast<std::size_t>(ci)];
+      trials += kSlotChunk;
     }
 
     SweepPoint p;
@@ -141,9 +149,7 @@ SweepResult run_ssb_full_sweep(const SsbFullConfig& cfg, bool verbose) {
   res.n_rb = cfg.ofdm.n_rb;
   res.n_sym = cfg.ofdm.n_sym;
 
-  rnd::Rng rng(cfg.seed);
-  nr::OfdmGrid ssb_grid, carrier_grid, rx_grid;
-  cvec time_sig, dmrs_sym;
+  const int n_threads = resolve_threads(cfg.n_threads);
 
   // index sets are cell-ID dependent (PBCH DM-RS shift v = Ncellid mod 4)
   std::vector<int> data_idx, dmrs_idx;
@@ -159,18 +165,26 @@ SweepResult run_ssb_full_sweep(const SsbFullConfig& cfg, bool verbose) {
     const float noise_var = ch::noise_var_from_snr_db(snr_db);
     const float time_noise = ch::time_noise_from_re_noise(noise_var, cfg.ofdm.n_fft);
 
-    rng.seed(cfg.seed + static_cast<std::uint64_t>(ip) * 7919u);
     const bool fading = (cfg.channel != "awgn");
-    std::optional<ch::DelayLineChannel> chan;
-    if (fading)
-      chan.emplace(ch::profile_from_name(cfg.channel, cfg.doppler_hz, cfg.delay_spread_ns), cfg.ofdm.sample_rate_hz(), rng);
 
     std::uint64_t trials = 0, mib_fails = 0, cid_fails = 0;
 
     while (trials < static_cast<std::uint64_t>(cfg.min_slots)) {
-      // ---- TX ----
-      bvec mib;
-      rng.random_bits(mib, 24);
+      std::vector<std::uint64_t> slot_mib_fail(static_cast<std::size_t>(kSlotChunk), 0);
+      std::vector<std::uint64_t> slot_cid_fail(static_cast<std::size_t>(kSlotChunk), 0);
+      parallel_for(n_threads, kSlotChunk, [&](std::uint64_t ci) {
+        const std::uint64_t slot = trials + ci;
+        rnd::Rng rng(slot_seed(cfg.seed, static_cast<std::uint64_t>(ip), slot));
+        nr::OfdmGrid ssb_grid, carrier_grid, rx_grid;
+        cvec time_sig, dmrs_sym;
+        std::optional<ch::DelayLineChannel> chan;
+        if (fading)
+          chan.emplace(ch::profile_from_name(cfg.channel, cfg.doppler_hz, cfg.delay_spread_ns),
+                       cfg.ofdm.sample_rate_hz(), rng);
+
+        // ---- TX ----
+        bvec mib;
+        rng.random_bits(mib, 24);
       bvec coded864;
       nr::bch_encode(mib.data(), cfg.sfn, cfg.hrf, cfg.Lssb, cfg.kssb, cfg.ncellid, coded864);
       nr::pbch_scramble(coded864, cfg.ncellid, v_pbch);
@@ -200,10 +214,9 @@ SweepResult run_ssb_full_sweep(const SsbFullConfig& cfg, bool verbose) {
       }
       const nr::CellIdResult cid = nr::ssb_detect_cell_id(pss_rx, sss_rx);
       if (cid.ncellid != cfg.ncellid) {
-        ++cid_fails;
-        ++mib_fails;  // without the cell ID the MIB cannot be descrambled
-        ++trials;
-        continue;
+        slot_cid_fail[static_cast<std::size_t>(ci)] = 1;
+        slot_mib_fail[static_cast<std::size_t>(ci)] = 1;  // without the cell ID the MIB cannot be descrambled
+        return;
       }
 
       // ---- RX: PBCH channel estimation from DM-RS (per symbol, then interpolate) ----
@@ -246,8 +259,13 @@ SweepResult run_ssb_full_sweep(const SsbFullConfig& cfg, bool verbose) {
       nr::pbch_descramble_llr(llr, cfg.ncellid, v_pbch);
       bvec aBar, mib_out;
       const bool ok = nr::bch_decode(llr.data(), cfg.Lssb, cfg.ncellid, aBar, mib_out);
-      if (!ok || mib_out != mib) ++mib_fails;
-      ++trials;
+      slot_mib_fail[static_cast<std::size_t>(ci)] = (!ok || mib_out != mib) ? 1 : 0;
+      });
+      for (std::uint64_t ci = 0; ci < kSlotChunk; ++ci) {
+        mib_fails += slot_mib_fail[static_cast<std::size_t>(ci)];
+        cid_fails += slot_cid_fail[static_cast<std::size_t>(ci)];
+      }
+      trials += kSlotChunk;
     }
 
     SweepPoint p;

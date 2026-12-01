@@ -16,6 +16,7 @@
 #include "phy/nr/modulation.h"
 #include "phy/nr/ofdm.h"
 #include "phy/nr/pdcch.h"
+#include "phy/sim/parallel.h"
 
 namespace phy::sim {
 
@@ -45,9 +46,7 @@ SweepResult run_pdcch_sweep(const PdcchConfig& cfg, bool verbose) {
   res.n_rb = n_rb;
   res.n_sym = duration;
 
-  rnd::Rng rng(cfg.seed);
-  nr::OfdmGrid tx_grid, rx_grid;
-  cvec time_sig, dmrs_sym, rx_dmrs, h_dmrs, h_all;
+  const int n_threads = resolve_threads(cfg.n_threads);
 
   // true PDCCH resource sets
   std::vector<int> tx_data_idx, tx_dmrs_idx;
@@ -62,18 +61,26 @@ SweepResult run_pdcch_sweep(const PdcchConfig& cfg, bool verbose) {
     const float noise_var = ch::noise_var_from_snr_db(snr_db);
     const float time_noise = ch::time_noise_from_re_noise(noise_var, cfg.ofdm.n_fft);
 
-    rng.seed(cfg.seed + static_cast<std::uint64_t>(ip) * 7919u);
     const bool fading = (cfg.channel != "awgn");
-    std::optional<ch::DelayLineChannel> chan;
-    if (fading)
-      chan.emplace(ch::profile_from_name(cfg.channel, cfg.doppler_hz, cfg.delay_spread_ns), cfg.ofdm.sample_rate_hz(), rng);
 
     std::uint64_t trials = 0, det_fails = 0, false_alarms = 0;
 
     while (trials < static_cast<std::uint64_t>(cfg.min_slots)) {
-      // ---- TX ----
-      bvec dci;
-      rng.random_bits(dci, static_cast<std::size_t>(cfg.dci_len));
+      std::vector<std::uint64_t> slot_miss(static_cast<std::size_t>(kSlotChunk), 0);
+      std::vector<std::uint64_t> slot_fa(static_cast<std::size_t>(kSlotChunk), 0);
+      parallel_for(n_threads, kSlotChunk, [&](std::uint64_t ci) {
+        const std::uint64_t slot = trials + ci;
+        rnd::Rng rng(slot_seed(cfg.seed, static_cast<std::uint64_t>(ip), slot));
+        nr::OfdmGrid tx_grid, rx_grid;
+        cvec time_sig, dmrs_sym;
+        std::optional<ch::DelayLineChannel> chan;
+        if (fading)
+          chan.emplace(ch::profile_from_name(cfg.channel, cfg.doppler_hz, cfg.delay_spread_ns),
+                       cfg.ofdm.sample_rate_hz(), rng);
+
+        // ---- TX ----
+        bvec dci;
+        rng.random_bits(dci, static_cast<std::size_t>(cfg.dci_len));
       bvec cw;
       nr::dci_encode(dci.data(), cfg.dci_len, cfg.rnti, E_true, cw);
       nr::pdcch_scramble(cw, cfg.ncellid, cfg.rnti);
@@ -149,13 +156,18 @@ SweepResult run_pdcch_sweep(const PdcchConfig& cfg, bool verbose) {
         bvec out;
         if (nr::dci_decode(llr.data(), E, cfg.rnti, cfg.dci_len, out)) {
           found = true;
-          if (al != cfg.true_al || out != dci) ++false_alarms;  // decoded the wrong thing
+          if (al != cfg.true_al || out != dci) slot_fa[static_cast<std::size_t>(ci)] = 1;
           break;
         }
       }
 
-      if (!found) ++det_fails;
-      ++trials;
+      if (!found) slot_miss[static_cast<std::size_t>(ci)] = 1;
+      });
+      for (std::uint64_t ci = 0; ci < kSlotChunk; ++ci) {
+        det_fails += slot_miss[static_cast<std::size_t>(ci)];
+        false_alarms += slot_fa[static_cast<std::size_t>(ci)];
+      }
+      trials += kSlotChunk;
     }
 
     SweepPoint p;

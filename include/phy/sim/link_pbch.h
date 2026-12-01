@@ -30,6 +30,8 @@ struct PbchConfig {
   std::uint64_t max_frames{5'000'000};
   int min_frames{100};
   std::uint64_t seed{20241201};
+  // Monte Carlo worker threads: 1 = sequential, 0 = auto, n > 1 = exactly n.
+  int n_threads{1};
 };
 
 // Run the PBCH link-level BLER sweep. One "trial" is one radio frame carrying one 240-symbol

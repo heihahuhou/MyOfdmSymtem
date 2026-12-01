@@ -20,6 +20,7 @@
 #include "phy/lte/ofdm.h"
 #include "phy/lte/ul.h"
 #include "phy/nr/modulation.h"
+#include "phy/sim/parallel.h"
 
 namespace phy::sim {
 
@@ -62,33 +63,37 @@ SweepResult run_lte_pusch_sweep(const LtePuschConfig& cfg, bool verbose) {
   res.n_rb = cfg.ofdm.n_rb;
   res.n_sym = n_sym;
 
-  rnd::Rng rng(cfg.seed);
-  phy::lte::LteGrid tx_grid, rx_grid;
-  cvec time_sig;
-  std::vector<cvec> h_sym(static_cast<std::size_t>(n_sym));
+  const int n_threads = resolve_threads(cfg.n_threads);
 
   const auto t0 = std::chrono::steady_clock::now();
   const int n_points = static_cast<int>(std::round((cfg.snr_stop_db - cfg.snr_start_db) / cfg.snr_step_db)) + 1;
-
-  dsp::Fft dft(static_cast<std::size_t>(Msc));
 
   for (int ip = 0; ip < n_points; ++ip) {
     const float snr_db = cfg.snr_start_db + cfg.snr_step_db * static_cast<float>(ip);
     const float noise_var = ch::noise_var_from_snr_db(snr_db);
     const float time_noise = noise_var / static_cast<float>(p.n_fft);
 
-    rng.seed(cfg.seed + static_cast<std::uint64_t>(ip) * 7919u);
     const bool fading = (cfg.channel != "awgn");
-    std::optional<ch::DelayLineChannel> chan;
-    if (fading)
-      chan.emplace(ch::profile_from_name(cfg.channel, cfg.doppler_hz, cfg.delay_spread_ns), p.sample_rate_hz(), rng);
 
     std::uint64_t trials = 0, bler = 0;
 
     while (trials < static_cast<std::uint64_t>(cfg.min_slots)) {
-      // ---- TX ----
-      bvec tb;
-      rng.random_bits(tb, static_cast<std::size_t>(cfg.tbs));
+      std::vector<std::uint64_t> slot_err(static_cast<std::size_t>(kSlotChunk), 0);
+      parallel_for(n_threads, kSlotChunk, [&](std::uint64_t ci) {
+        const std::uint64_t slot = trials + ci;
+        rnd::Rng rng(slot_seed(cfg.seed, static_cast<std::uint64_t>(ip), slot));
+        phy::lte::LteGrid tx_grid, rx_grid;
+        cvec time_sig;
+        std::vector<cvec> h_sym(static_cast<std::size_t>(n_sym));
+        dsp::Fft dft(static_cast<std::size_t>(Msc));
+        // Independent channel realization per slot (block fading).
+        std::optional<ch::DelayLineChannel> chan;
+        if (fading)
+          chan.emplace(ch::profile_from_name(cfg.channel, cfg.doppler_hz, cfg.delay_spread_ns), p.sample_rate_hz(), rng);
+
+        // ---- TX ----
+        bvec tb;
+        rng.random_bits(tb, static_cast<std::size_t>(cfg.tbs));
       bvec withCrc = tb;
       coding::crc_append(withCrc, coding::CrcType::CRC24A);
 
@@ -226,8 +231,10 @@ SweepResult run_lte_pusch_sweep(const LtePuschConfig& cfg, bool verbose) {
       if (ok && !coding::crc_check(tbOut, coding::CrcType::CRC24A)) ok = false;
       if (!ok || tbOut.size() != withCrc.size() ||
           !std::equal(tbOut.begin(), tbOut.end() - 24, tb.begin()))
-        ++bler;
-      ++trials;
+        slot_err[static_cast<std::size_t>(ci)] = 1;
+      });
+      for (std::uint64_t ci = 0; ci < kSlotChunk; ++ci) bler += slot_err[static_cast<std::size_t>(ci)];
+      trials += kSlotChunk;
     }
 
     SweepPoint sp;

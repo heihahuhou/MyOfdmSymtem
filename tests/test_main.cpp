@@ -453,6 +453,31 @@ TEST(ofdm_awgn_snr_scaling_matches_theory) {
   CHECK(ber_sim > ber_th * 0.4);
 }
 
+TEST(parallel_sweep_is_thread_count_independent) {
+  sim::OfdmAwgnConfig cfg;
+  cfg.name = "parallel_consistency";
+  cfg.ofdm.n_fft = 128;
+  cfg.ofdm.n_rb = 6;
+  cfg.ofdm.n_sym = 7;
+  cfg.qam = nr::Qam::kQPSK;
+  cfg.snr_start_db = 0.f;
+  cfg.snr_stop_db = 0.f;
+  cfg.snr_step_db = 1.f;
+  cfg.min_slots = 16;
+  cfg.target_errors = 0.0;
+  cfg.max_bits = 10'000'000;
+  cfg.seed = 123456;
+  cfg.n_threads = 1;
+  const sim::SweepResult sequential = sim::run_ofdm_awgn_sweep(cfg, false);
+  cfg.n_threads = 4;
+  const sim::SweepResult parallel = sim::run_ofdm_awgn_sweep(cfg, false);
+  CHECK(sequential.points.size() == 1);
+  CHECK(parallel.points.size() == 1);
+  CHECK(sequential.points[0].bits == parallel.points[0].bits);
+  CHECK(sequential.points[0].errors == parallel.points[0].errors);
+  CHECK(sequential.points[0].ber_sim == parallel.points[0].ber_sim);
+}
+
 // ---------------------------------------------------------------- M1: DM-RS, channel, estimation
 
 TEST(dmrs_sequence_is_unit_power_qpsk) {

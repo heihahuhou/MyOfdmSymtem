@@ -29,6 +29,9 @@ struct LinkConfig {
   int min_slots{100};
   std::uint64_t seed{20240501};
   std::uint32_t rnti{0x1234};
+  // Monte Carlo worker threads: 1 = sequential (default), 0 = auto (one per core),
+  // n > 1 = exactly n. Results are thread-count independent (per-slot RNG seeding).
+  int n_threads{1};
 };
 
 }  // namespace phy::sim

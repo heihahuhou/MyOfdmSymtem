@@ -17,6 +17,7 @@
 #include "phy/lte/pdsch.h"
 #include "phy/nr/modulation.h"
 #include "phy/nr/sequence.h"
+#include "phy/sim/parallel.h"
 
 namespace phy::sim {
 
@@ -49,9 +50,7 @@ SweepResult run_pbch_sweep(const PbchConfig& cfg, bool verbose) {
   res.n_rb = cfg.n_rb;
   res.n_sym = n_sym;
 
-  rnd::Rng rng(cfg.seed);
-  phy::lte::LteGrid tx_grid, rx_grid;
-  cvec time_sig;
+  const int n_threads = resolve_threads(cfg.n_threads);
 
   const auto t0 = std::chrono::steady_clock::now();
   std::uint64_t total_frames_all = 0;
@@ -64,25 +63,29 @@ SweepResult run_pbch_sweep(const PbchConfig& cfg, bool verbose) {
     const float noise_var = ch::noise_var_from_snr_db(snr_db);
     const float time_noise = ch::time_noise_from_re_noise(noise_var, n_fft);
 
-    rng.seed(cfg.seed + static_cast<std::uint64_t>(ip) * 7919u);
     const bool fading = (cfg.channel != "awgn");
-    const bool per_slot = (cfg.fade_mode == "per_slot");
     const ch::DelayLineProfile prof =
         fading ? ch::profile_from_name(cfg.channel, cfg.doppler_hz, cfg.delay_spread_ns)
                : ch::DelayLineProfile{};
-    std::optional<ch::DelayLineChannel> chan;
-    if (fading && !per_slot) chan.emplace(prof, op.sample_rate_hz(), rng);
 
     std::uint64_t err_frames = 0, frames = 0;
 
     while ((frames < static_cast<std::uint64_t>(cfg.min_frames) ||
             static_cast<double>(err_frames) < cfg.target_errors) &&
            frames < cfg.max_frames) {
-      if (fading && per_slot) chan.emplace(prof, op.sample_rate_hz(), rng);
+      std::vector<std::uint64_t> frame_err(static_cast<std::size_t>(kSlotChunk), 0);
+      parallel_for(n_threads, kSlotChunk, [&](std::uint64_t ci) {
+        const std::uint64_t frame = frames + ci;
+        rnd::Rng rng(slot_seed(cfg.seed, static_cast<std::uint64_t>(ip), frame));
+        phy::lte::LteGrid tx_grid, rx_grid;
+        cvec time_sig;
+        // Independent channel realization per radio frame (block fading).
+        std::optional<ch::DelayLineChannel> chan;
+        if (fading) chan.emplace(prof, op.sample_rate_hz(), rng);
 
-      // ---- TX: MIB -> BCH codeword (1920 bits) ----
-      bvec mib;
-      rng.random_bits(mib, 24);
+        // ---- TX: MIB -> BCH codeword (1920 bits) ----
+        bvec mib;
+        rng.random_bits(mib, 24);
       bvec cw;
       phy::lte::lte_bch_encode(mib.data(), cfg.n_ports, cw);  // 1920 bits
 
@@ -159,8 +162,10 @@ SweepResult run_pbch_sweep(const PbchConfig& cfg, bool verbose) {
       bvec mib_rx;
       const bool ok = phy::lte::lte_bch_decode(llr_f.data(), cfg.n_ports, mib_rx);
 
-      if (!ok || mib_rx != mib) ++err_frames;
-      ++frames;
+      frame_err[static_cast<std::size_t>(ci)] = (!ok || mib_rx != mib) ? 1 : 0;
+      });
+      for (std::uint64_t ci = 0; ci < kSlotChunk; ++ci) err_frames += frame_err[static_cast<std::size_t>(ci)];
+      frames += kSlotChunk;
     }
 
     SweepPoint p;

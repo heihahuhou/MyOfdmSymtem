@@ -96,6 +96,7 @@ void apply_ofdm_json(sim::LinkConfig& cfg, const json::Value& v) {
 
   if (v.has("seed")) cfg.seed = static_cast<std::uint64_t>(v["seed"].as_double(double(cfg.seed)));
   if (v.has("rnti")) cfg.rnti = static_cast<std::uint32_t>(v["rnti"].as_int(static_cast<int>(cfg.rnti)));
+  if (v.has("threads")) cfg.n_threads = v["threads"].as_int(cfg.n_threads);
 }
 
 void apply_pdsch_json(sim::PdschTdlConfig& cfg, const json::Value& v) {
@@ -121,6 +122,7 @@ bool apply_cli(sim::LinkConfig& cfg, const std::map<std::string, std::string>& k
       else if (k == "max-bits") cfg.max_bits = std::stoull(val);
       else if (k == "min-slots") cfg.min_slots = std::stoi(val);
       else if (k == "seed") cfg.seed = std::stoull(val);
+      else if (k == "threads") cfg.n_threads = std::stoi(val);
       else if (k == "rnti") cfg.rnti = static_cast<std::uint32_t>(std::stoul(val));
       else if (k == "name") cfg.name = val;
       else if (k == "out") out_dir = val;
@@ -743,6 +745,7 @@ int main(int argc, char** argv) {
         if (stop.has("max_frames")) cfg.max_frames = static_cast<std::uint64_t>(stop["max_frames"].as_double(double(cfg.max_frames)));
         if (stop.has("min_frames")) cfg.min_frames = stop["min_frames"].as_int(cfg.min_frames);
         if (v.has("seed")) cfg.seed = static_cast<std::uint64_t>(v["seed"].as_double(double(cfg.seed)));
+        if (v.has("threads")) cfg.n_threads = v["threads"].as_int(cfg.n_threads);
       } catch (const std::exception& e) { std::cerr << "config error: " << e.what() << "\n"; return 1; }
     }
     // CLI overrides (a small subset, mirroring other link sims).
@@ -753,6 +756,7 @@ int main(int argc, char** argv) {
       else if (k == "doppler") cfg.doppler_hz = std::stod(val);
       else if (k == "ds") cfg.delay_spread_ns = std::stod(val);
       else if (k == "seed") cfg.seed = std::stoull(val);
+      else if (k == "threads") cfg.n_threads = std::stoi(val);
       else if (k == "snr") {
         float a = 0, b = 0, c = 0;
         if (std::sscanf(val.c_str(), "%f:%f:%f", &a, &b, &c) != 3) { std::cerr << "bad --snr format\n"; return 2; }
