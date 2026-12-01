@@ -95,15 +95,16 @@
 | # | 问题 | 影响 |
 |---|---|---|
 | 1.1 | 无 38.141/36.141 RMC/FRC 一致性验证 | **M6 的核心验收指标尚未建立** |
-| 1.2 | PDCCH 用的是简化 REG 映射 | PDCCH 链路 BLER 有效，但资源位置不对应真实基站 |
+| 1.2 | ~~PDCCH 用的是简化 REG 映射~~ ✅ 已解决（NR 交织 + LTE 精确 REG 均对齐） | PDCCH 链路 BLER 有效，但资源位置不对应真实基站 |
 
 ### 2. 明确影响"与真实设备一致性"的
 | # | 问题 | 范围 |
 |---|---|---|
-| 2.1 | ~~PUCCH 未实现~~ ✅ NR format 0/1 已实现（format 3/4 未实现） | 上行控制信道序列部分已可仿真 |
-| 2.2 | PDCCH DM-RS（NR 侧）用自洽 Gold 序列，非 38.211 7.4.1.3.2 精确 c_init | NR PDCCH 与真实 gNB 不一致 |
-| 2.3 | LTE PBCH 未接物理链路（只有编码 + 映射，未做端到端仿真） | 无 PBCH BLER 曲线 |
-| 2.4 | PRACH 缺逻辑根序列索引表（Table 5.7.2-4）与 N_CS 配置表 | 只能直接给根索引 u |
+| 2.1 | ~~PUCCH 未实现~~ ✅ format 0/1/2/3/4 全部实现 | 上行控制信道序列部分已可仿真 |
+| 2.2 | ~~PDCCH DM-RS（NR 侧）用自洽 Gold 序列~~ ✅ 已改为 38.211 7.4.1.3.1 精确 c_init | NR PDCCH 与真实 gNB 一致 |
+| 2.3 | ~~LTE PBCH 未接物理链路~~ ✅ 已接成端到端 BLER 仿真（`link_pbch`） | 有 PBCH BLER 曲线 |
+| 2.4 | ~~PRACH 缺逻辑根序列索引表（Table 5.7.2-4）与 N_CS 配置表~~ ✅ 已补全（`lte_prach_physical_root`/`lte_prach_ncs`） | 可从逻辑索引直接得根 u |
+| 2.5 | ~~PRACH 限制集（restricted set type A/B）~~ ✅ 已实现（NR `prach_cyclic_shifts`） | 高速场景可仿真 |
 
 ### 3. 影响"最优性能"的（不影响正确性）
 | # | 问题 | 代价 |

@@ -44,7 +44,15 @@ void pdcch_re_indices(int n_rb, int duration, int al, int cce_start, std::vector
                       std::vector<int>& dmrs_idx, bool interleaved = false, int L = 6, int R = 2,
                       int n_shift = 0);
 
-// PDCCH DM-RS symbols: 3 QPSK values per REG (AL*18 in total).
-void pdcch_dmrs(int ncellid, int n_rnti, int al, cvec& out);
+// PDCCH DM-RS symbols: 3 QPSK values per REG (AL*18 in total), time-first ordered to match
+// pdcch_re_indices' dmrs_idx. `n_id` is the PDCCH DM-RS scrambling ID (pdcch-DMRS-ScramblingID
+// if configured, else N_ID^cell); `n_rb` RBs per CORESET symbol; `n_sf` the slot number in the
+// frame; `l0` the CORESET's first OFDM symbol. Per 38.211 7.4.1.3.1 the sequence is regenerated
+// per OFDM symbol l, so each REG's 3 DM-RS REs use r_l(0..2) of its symbol.
+void pdcch_dmrs(int n_id, int al, cvec& out, int n_rb, int n_sf = 0, int l0 = 0);
+
+// One OFDM symbol's DM-RS sequence r_l(m), m = 0..2 (3 QPSK values for one REG), per
+// 38.211 7.4.1.3.1: c_init = (2^17*(N_symb^slot*n_sf + l + 1)*(2*N_ID+1) + 2*N_ID) mod 2^31.
+void pdcch_dmrs_symbol(int n_id, int l, int n_sf, cvec& out);
 
 }  // namespace phy::nr

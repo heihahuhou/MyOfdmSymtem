@@ -140,6 +140,20 @@ void lte_pbch_indices(int n_rb, int n_cell_id, bool extended_cp, std::vector<int
   }
 }
 
+void lte_pbch_scramble(bvec& bits, int n_cell_id) {
+  // 36.211 6.6.1: c_init = N_ID^cell.
+  const std::uint32_t cinit = static_cast<std::uint32_t>(n_cell_id) & 0x7FFFFFFFu;
+  nr::GoldSequence g(cinit);
+  for (auto& b : bits) b ^= g.next();
+}
+
+void lte_pbch_descramble_llr(fvec& llr, int n_cell_id) {
+  const std::uint32_t cinit = static_cast<std::uint32_t>(n_cell_id) & 0x7FFFFFFFu;
+  nr::GoldSequence g(cinit);
+  for (std::size_t i = 0; i < llr.size(); ++i)
+    if (g.next()) llr[i] = -llr[i];
+}
+
 void lte_phich(int n_group, int n_seq, int hi, int n_cell_id, int ns, cvec& symbols) {
   // The 12 PHICH symbols depend only on (n_seq, hi, N_ID, n_s): the GROUP INDEX does NOT
   // change them, it only selects which 3 REGs carry them. Verified against ltePHICH at

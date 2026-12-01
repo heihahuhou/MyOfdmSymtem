@@ -56,4 +56,26 @@ void pucch0_sequence(const std::uint8_t* bits, int n_bits, int u, int m0, int n_
 void pucch1_sequence(const cvec& base, int m0, int m_cs, cf d, const std::vector<cf>& occ,
                      cvec& out);
 
+// ---- PUCCH format 3/4 (TS 38.211 6.3.2.6) ----
+// Both formats carry many UCI bits: scrambling -> modulation -> (format 4 only) block-wise
+// spreading + DFT-s-OFDM transform precoding. The input is the ENCODED UCI codeword `uciCW`
+// (see uci_encode); scrambling c_init = n_RNTI*2^15 + n_ID (6.3.2.6.1).
+
+// Scrambling for PUCCH format 3/4 (6.3.2.6.1): c_init = n_RNTI*2^15 + n_ID.
+void pucch34_scramble(bvec& bits, int nid, int rnti);
+void pucch34_descramble_llr(fvec& llr, int nid, int rnti);
+
+// Orthogonal cover code w_n(k) for block-wise spreading (Table 6.3.2.6.3-1/2). `sf` is the
+// spreading factor (2 or 4), `occ_idx` the OCC index (0..sf-1). Returns sf complex weights.
+void pucch4_occ(int sf, int occ_idx, std::vector<cf>& w);
+
+// PUCCH format 3: scramble + QPSK + map onto M_RB RBs (no transform precoding, N_SF=1).
+// `uciCW` has M_bit = 2 * M_symb bits; returns M_symb = M_RB*12 QPSK symbols.
+void pucch3_sequence(const bvec& uciCW, int nid, int rnti, int m_rb, cvec& out);
+
+// PUCCH format 4: scramble + QPSK + block-wise spreading (OCC of length sf) + transform
+// precoding (DFT) over 12 subcarriers. `uciCW` has 2*M_symb bits; returns sf*M_symb symbols
+// (M_symb = 12 per RB). sf in {2,4}, occ_idx in [0, sf).
+void pucch4_sequence(const bvec& uciCW, int nid, int rnti, int sf, int occ_idx, cvec& out);
+
 }  // namespace phy::nr

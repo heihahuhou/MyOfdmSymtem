@@ -80,7 +80,7 @@ SweepResult run_pdcch_sweep(const PdcchConfig& cfg, bool verbose) {
 
       cvec data_sym(static_cast<std::size_t>(tx_data_idx.size()));
       nr::qam_modulate(cw, data_sym.size(), nr::Qam::kQPSK, data_sym.data());
-      nr::pdcch_dmrs(cfg.ncellid, cfg.rnti, cfg.true_al, dmrs_sym);
+      nr::pdcch_dmrs(cfg.ncellid, cfg.true_al, dmrs_sym, n_rb);
 
       tx_grid.resize(duration, n_sc);
       for (auto& v : tx_grid.data) v = cf(0.f, 0.f);

@@ -130,12 +130,12 @@ g=1 s=0 hi=1 → 索引 12..23 = [0,1,0,1,1,1,0,0,0,1,0,0]   ← 完全相同
 | # | 问题 | 所属 | 说明 |
 |---|---|---|---|
 | 5 | ~~NR PDCCH REG 交织映射~~ ✅ 已解决 | M3 | `pdcch_re_indices` 增加 `interleaved`/`L`/`R`/`n_shift` 参数，按 38.211 §7.3.2.2 实现 REG bundle 交织，加测试 `pdcch_interleaved_mapping_matches_38_211` |
-| 6 | ~~NR PUCCH format 0/1~~ ✅ 已解决（部分） | M3 | 已实现 format 0/1 的低 PAPR 基序列 + 循环移位 + OCC（`pucch0_sequence`/`pucch1_sequence`），加测试；format 3/4（DFT-s-OFDM）仍未实现 |
+| 6 | ~~NR PUCCH format 0/1~~ ✅ 已解决（format 3/4 已补全） | M3 | format 0/1 低 PAPR 基序列 + 循环移位 + OCC 已实现；format 3/4（DFT-s-OFDM）已补：`pucch3_sequence`/`pucch4_sequence` + `pucch34_scramble`(c_init=n_RNTI*2^15+n_ID) + `pucch4_occ`（Table 6.3.2.6.3-1/2），加测试 |
 | 7 | ~~UCI 分段（A ≥ 360）~~ ✅ 已解决 | M3 | `uci_encode`/`uci_decode` 支持 A≥1013 或 (A≥360 且 E≥1088) 时的 2 段分段（每段 CRC11），加测试 `uci_segmentation_roundtrip` |
-| 8 | **PRACH 限制集** | M3 | 只实现非限制循环移位集；高速场景需限制集重排 |
-| 9 | **LTE PRACH 逻辑根序列索引表** | M4 | 缺 36.211 Table 5.7.2-4（838 项）与 N_CS 配置表，目前直接给定根索引 u |
-| 10 | **NR PDCCH / PBCH 的 DM-RS 精确 c_init** | M3 | 用自洽 Gold 序列代替 38.211 7.4.1.3.2 / 7.4.1.4.1 的精确初始化 |
-| 11 | **LTE PBCH 端到端链路** | M4 | 只有传输信道 + 资源映射，未接成 BLER 仿真 |
+| 8 | ~~PRACH 限制集~~ ✅ 已解决 | M3 | 实现 38.211 §6.3.3.1 限制集 type A/B（d_u、d_start、n_group_RA、n_shift_RA、n_shift_bar_RA），`prach_cyclic_shifts` 返回 C_v 列表，`prach_format` 加 `restricted` 参数，加测试 |
+| 9 | ~~LTE PRACH 逻辑根序列索引表~~ ✅ 已解决 | M4 | 嵌入 36.211 Table 5.7.2-4（838 项）为 `lte_prach_physical_root`，N_CS 表（Table 5.7.2-2，含 3 列）为 `lte_prach_ncs`，加测试 |
+| 10 | ~~NR PDCCH / PBCH 的 DM-RS 精确 c_init~~ ✅ 已解决 | M3 | `pdcch_dmrs_symbol`/`pdcch_dmrs` 用 38.211 7.4.1.3.1 精确 c_init（2^17*(N_symb*n_sf+l+1)*(2N_ID+1)+2N_ID）；PBCH DM-RS c_init 本已正确（7.4.1.4.1），加测试锁定 |
+| 11 | ~~LTE PBCH 端到端链路~~ ✅ 已解决 | M4 | 新增 `link_pbch.cpp`：BCH 编码→加扰(c_init=N_ID)→QPSK→映射→CRS 信道估计→均衡→BCH 译码→BLER；加 `lte_pbch_scramble`；接入 `phy_sim --sim pbch` |
 | 12 | ~~PCFICH / PHICH 未接入链路仿真~~ ✅ 已解决 | M4 | PHICH 链路仿真已加（`link_phich`，多信道 + Ng/duration 参数化），见 commit c00417a |
 
 ### 6.3 影响性能的（不影响正确性）

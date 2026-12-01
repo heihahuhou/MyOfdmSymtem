@@ -23,6 +23,7 @@
 #include "phy/sim/link_lte_pdsch.h"
 #include "phy/sim/link_lte_pusch.h"
 #include "phy/sim/link_lte_pdcch.h"
+#include "phy/sim/link_pbch.h"
 #include "phy/sim/link_phich.h"
 #include "phy/sim/link_ssb.h"
 
@@ -42,7 +43,8 @@ void print_usage() {
       "  --config <file>       read a JSON config (CLI options override it)\n"
       "  --out <dir>           output directory (default: results)\n"
       "  --sim <name>          sim type: ofdm_awgn | pdsch_tdl | pdsch_coded | ssb_search |\n"
-      "                        ssb_full | pdcch | lte_pdsch | lte_pusch | lte_pdcch | phich\n"
+      "                        ssb_full | pdcch | lte_pdsch | lte_pusch | lte_pdcch | phich |\n"
+      "                        pbch\n"
       "                        (default: ofdm_awgn)\n"
       "  --name <str>          run name (determines output file names)\n"
       "  --qam <qpsk|16qam|64qam|256qam>\n"
@@ -709,7 +711,71 @@ int main(int argc, char** argv) {
     return write_outputs(out_dir, res) ? 0 : 1;
   }
 
+  if (sim_type == "pbch") {
+    sim::PbchConfig cfg;
+    cfg.n_rb = 50;
+    cfg.n_cell_id = 0;
+    cfg.n_ports = 1;
+    cfg.min_frames = 100;
+
+    if (!config_path.empty()) {
+      json::Value v;
+      std::string err;
+      if (!json::load_file(config_path, v, err)) { std::cerr << err << "\n"; return 1; }
+      try {
+        if (v.has("name")) cfg.name = v["name"].as_string(cfg.name);
+        const json::Value& ofdm = v["ofdm"];
+        if (ofdm.has("n_rb")) cfg.n_rb = ofdm["n_rb"].as_int(cfg.n_rb);
+        if (ofdm.has("extended_cp")) cfg.extended_cp = ofdm["extended_cp"].as_bool(cfg.extended_cp);
+        const json::Value& ch = v["channel"];
+        if (ch.has("type")) cfg.channel = ch["type"].as_string(cfg.channel);
+        if (ch.has("doppler_hz")) cfg.doppler_hz = ch["doppler_hz"].as_double(cfg.doppler_hz);
+        if (ch.has("delay_spread_ns")) cfg.delay_spread_ns = ch["delay_spread_ns"].as_double(cfg.delay_spread_ns);
+        if (ch.has("fade_mode")) cfg.fade_mode = ch["fade_mode"].as_string(cfg.fade_mode);
+        if (v.has("n_cell_id")) cfg.n_cell_id = v["n_cell_id"].as_int(cfg.n_cell_id);
+        if (v.has("n_ports")) cfg.n_ports = v["n_ports"].as_int(cfg.n_ports);
+        const json::Value& sw = v["sweep"];
+        if (sw.has("snr_start_db")) cfg.snr_start_db = static_cast<float>(sw["snr_start_db"].as_double(cfg.snr_start_db));
+        if (sw.has("snr_stop_db")) cfg.snr_stop_db = static_cast<float>(sw["snr_stop_db"].as_double(cfg.snr_stop_db));
+        if (sw.has("snr_step_db")) cfg.snr_step_db = static_cast<float>(sw["snr_step_db"].as_double(cfg.snr_step_db));
+        const json::Value& stop = v["stop"];
+        if (stop.has("target_errors")) cfg.target_errors = stop["target_errors"].as_double(cfg.target_errors);
+        if (stop.has("max_frames")) cfg.max_frames = static_cast<std::uint64_t>(stop["max_frames"].as_double(double(cfg.max_frames)));
+        if (stop.has("min_frames")) cfg.min_frames = stop["min_frames"].as_int(cfg.min_frames);
+        if (v.has("seed")) cfg.seed = static_cast<std::uint64_t>(v["seed"].as_double(double(cfg.seed)));
+      } catch (const std::exception& e) { std::cerr << "config error: " << e.what() << "\n"; return 1; }
+    }
+    // CLI overrides (a small subset, mirroring other link sims).
+    for (const auto& [k, val] : kv) {
+      if (k == "rb") cfg.n_rb = std::stoi(val);
+      else if (k == "ncellid") cfg.n_cell_id = std::stoi(val);
+      else if (k == "channel") cfg.channel = val;
+      else if (k == "doppler") cfg.doppler_hz = std::stod(val);
+      else if (k == "ds") cfg.delay_spread_ns = std::stod(val);
+      else if (k == "seed") cfg.seed = std::stoull(val);
+      else if (k == "snr") {
+        float a = 0, b = 0, c = 0;
+        if (std::sscanf(val.c_str(), "%f:%f:%f", &a, &b, &c) != 3) { std::cerr << "bad --snr format\n"; return 2; }
+        cfg.snr_start_db = a; cfg.snr_stop_db = b; cfg.snr_step_db = c;
+      }
+    }
+
+    std::printf("PHYSim %s\n", kVersion);
+    std::printf("link  : %s\nwave  : LTE PBCH, 15 kHz, n_rb=%d, cp=%s\n", cfg.name.c_str(), cfg.n_rb,
+                cfg.extended_cp ? "extended" : "normal");
+    std::printf("pbch  : n_cell_id=%d, n_ports=%d, channel=%s\n", cfg.n_cell_id, cfg.n_ports, cfg.channel.c_str());
+    std::printf("sweep : SNR %.1f..%.1f dB step %.1f, frames/pt=%d\n\n", cfg.snr_start_db, cfg.snr_stop_db,
+                cfg.snr_step_db, cfg.min_frames);
+
+    sim::SweepResult res;
+    try { res = sim::run_pbch_sweep(cfg, true); }
+    catch (const std::exception& e) { std::cerr << "simulation failed: " << e.what() << "\n"; return 1; }
+    std::printf("\n%s", sim::console_table(res).c_str());
+    std::printf("\nelapsed %.2f s\n", res.elapsed_s);
+    return write_outputs(out_dir, res) ? 0 : 1;
+  }
+
   std::cerr << "unknown sim type: " << sim_type
-            << " (use ofdm_awgn, pdsch_tdl, pdsch_coded, ssb_search, ssb_full, pdcch, lte_pdsch, lte_pusch, lte_pdcch or phich)\n";
+            << " (use ofdm_awgn, pdsch_tdl, pdsch_coded, ssb_search, ssb_full, pdcch, lte_pdsch, lte_pusch, lte_pdcch, phich or pbch)\n";
   return 2;
 }

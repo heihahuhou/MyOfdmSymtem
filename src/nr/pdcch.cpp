@@ -122,18 +122,43 @@ void pdcch_re_indices(int n_rb, int duration, int al, int cce_start, std::vector
   }
 }
 
-void pdcch_dmrs(int ncellid, int n_rnti, int al, cvec& out) {
-  // Simplified DM-RS: QPSK from a Gold sequence keyed by the cell ID / RNTI. Both ends use
-  // the same generator so it serves for LS channel estimation; the exact 38.211 7.4.1.3.2
-  // c_init is a refinement.
-  const std::uint32_t cinit =
-      ((static_cast<std::uint32_t>(ncellid) << 8) ^ (static_cast<std::uint32_t>(n_rnti) & 0xFFu)) & 0x7FFFFFFFu;
-  GoldSequence g(cinit);
-  const std::size_t n = static_cast<std::size_t>(al) * 18;
-  bvec bits(2 * n);
-  g.generate(bits.data(), bits.size());
-  out.resize(n);
-  qam_modulate(bits, n, Qam::kQPSK, out.data());
+void pdcch_dmrs_symbol(int n_id, int l, int n_sf, cvec& out) {
+  // 38.211 7.4.1.3.1: c_init = (2^17 * (N_symb^slot * n_sf + l + 1) * (2*N_ID + 1) + 2*N_ID) mod 2^31.
+  constexpr std::uint32_t kN_symb_slot = 14;  // normal CP
+  const std::uint32_t frame_term =
+      kN_symb_slot * static_cast<std::uint32_t>(n_sf) + static_cast<std::uint32_t>(l) + 1u;
+  const std::uint32_t n_id_u = static_cast<std::uint32_t>(n_id) & 0xFFFFu;
+  const std::uint32_t cinit = ((frame_term * (2u * n_id_u + 1u)) << 17) + (2u * n_id_u);
+  GoldSequence g(cinit & 0x7FFFFFFFu);
+  bvec bits(6);
+  g.generate(bits.data(), 6);
+  out.resize(3);
+  qam_modulate(bits, 3, Qam::kQPSK, out.data());
+}
+
+void pdcch_dmrs(int n_id, int al, cvec& out, int n_rb, int n_sf, int l0) {
+  // Time-first REG ordering (see pdcch_re_indices): REG index -> symbol = reg / n_rb. Each REG
+  // contributes 3 DM-RS REs whose values are r_l(0..2) for that REG's OFDM symbol l = l0 + sym.
+  // The CCEs occupy AL*6 consecutive REGs (non-interleaved) or interleaved REGs; the symbol of
+  // each REG still follows sym = reg/n_rb in both cases, so we iterate REGs 0..AL*6-1 in the
+  // same order pdcch_re_indices emits them (time-first within each CCE bundle is preserved by
+  // the bundle mapping: bundle index -> contiguous REGs).
+  const int n_reg_total = al * 6;
+  out.resize(static_cast<std::size_t>(n_reg_total) * 3);
+
+  // Precompute one r_l per CORESET symbol used (at most n_sym = ceil(AL*6/n_rb) symbols).
+  std::vector<cvec> seq_per_sym;
+  const int n_sym = (n_reg_total + n_rb - 1) / n_rb;
+  seq_per_sym.resize(static_cast<std::size_t>(n_sym));
+  for (int s = 0; s < n_sym; ++s) pdcch_dmrs_symbol(n_id, l0 + s, n_sf, seq_per_sym[static_cast<std::size_t>(s)]);
+
+  for (int reg = 0; reg < n_reg_total; ++reg) {
+    const int sym = reg / n_rb;
+    const cvec& r = seq_per_sym[static_cast<std::size_t>(sym)];
+    out[static_cast<std::size_t>(reg) * 3 + 0] = r[0];
+    out[static_cast<std::size_t>(reg) * 3 + 1] = r[1];
+    out[static_cast<std::size_t>(reg) * 3 + 2] = r[2];
+  }
 }
 
 }  // namespace phy::nr

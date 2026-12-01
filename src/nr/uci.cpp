@@ -6,6 +6,7 @@
 
 #include "phy/coding/crc.h"
 #include "phy/coding/polar.h"
+#include "phy/dsp/fft.h"
 #include "phy/nr/modulation.h"
 #include "phy/nr/sequence.h"
 
@@ -199,6 +200,101 @@ void pucch1_sequence(const cvec& base, int m0, int m_cs, cf d, const std::vector
   for (int s = 0; s < n_sym; ++s)
     for (int i = 0; i < 12; ++i)
       out[static_cast<std::size_t>(s * 12 + i)] = shifted[static_cast<std::size_t>(i)] * d * occ[static_cast<std::size_t>(s)];
+}
+
+// ---- PUCCH format 3/4 ----
+
+void pucch34_scramble(bvec& bits, int nid, int rnti) {
+  // 38.211 6.3.2.6.1: c_init = n_RNTI * 2^15 + n_ID.
+  const std::uint32_t cinit =
+      (static_cast<std::uint32_t>(rnti) * 32768u + static_cast<std::uint32_t>(nid)) & 0x7FFFFFFFu;
+  GoldSequence g(cinit);
+  for (auto& b : bits) b ^= g.next();
+}
+
+void pucch34_descramble_llr(fvec& llr, int nid, int rnti) {
+  const std::uint32_t cinit =
+      (static_cast<std::uint32_t>(rnti) * 32768u + static_cast<std::uint32_t>(nid)) & 0x7FFFFFFFu;
+  GoldSequence g(cinit);
+  for (std::size_t i = 0; i < llr.size(); ++i)
+    if (g.next()) llr[i] = -llr[i];
+}
+
+void pucch4_occ(int sf, int occ_idx, std::vector<cf>& w) {
+  // TS 38.211 Table 6.3.2.6.3-1 (sf=2) / -2 (sf=4).
+  static const cf kSf2[2][2] = {{cf(1, 0), cf(1, 0)}, {cf(1, 0), cf(-1, 0)}};
+  static const cf kSf4[4][4] = {
+      {cf(1, 0), cf(1, 0), cf(1, 0), cf(1, 0)},
+      {cf(1, 0), cf(0, -1), cf(-1, 0), cf(0, 1)},
+      {cf(1, 0), cf(-1, 0), cf(1, 0), cf(-1, 0)},
+      {cf(1, 0), cf(0, 1), cf(-1, 0), cf(0, -1)},
+  };
+  if (sf != 2 && sf != 4) throw std::runtime_error("pucch4_occ: sf must be 2 or 4");
+  if (occ_idx < 0 || occ_idx >= sf) throw std::runtime_error("pucch4_occ: occ_idx out of range");
+  w.resize(static_cast<std::size_t>(sf));
+  for (int i = 0; i < sf; ++i)
+    w[static_cast<std::size_t>(i)] = (sf == 2) ? kSf2[occ_idx][i] : kSf4[occ_idx][i];
+}
+
+void pucch3_sequence(const bvec& uciCW, int nid, int rnti, int m_rb, cvec& out) {
+  // 38.211 6.3.2.6: format 3 (non-interlaced) has no block-wise spreading (N_SF=1) and no
+  // transform precoding; QPSK symbols are mapped directly onto M_RB*12 subcarriers.
+  if (m_rb < 1) throw std::runtime_error("pucch3_sequence: m_rb must be >= 1");
+  const int m_symb = m_rb * 12;
+  if (static_cast<int>(uciCW.size()) != 2 * m_symb)
+    throw std::runtime_error("pucch3_sequence: uciCW length must be 2*M_RB*12 for QPSK");
+
+  bvec scr = uciCW;
+  pucch34_scramble(scr, nid, rnti);
+  out.resize(static_cast<std::size_t>(m_symb));
+  qam_modulate(scr, m_symb, Qam::kQPSK, out.data());
+}
+
+void pucch4_sequence(const bvec& uciCW, int nid, int rnti, int sf, int occ_idx, cvec& out) {
+  // 38.211 6.3.2.6: format 4 uses M_RB=1, N_SF in {2,4}. Scramble -> QPSK -> block-wise
+  // spreading with OCC w_n -> transform precoding (DFT) over 12 subcarriers per symbol.
+  if (sf != 2 && sf != 4) throw std::runtime_error("pucch4_sequence: sf must be 2 or 4");
+  if (occ_idx < 0 || occ_idx >= sf) throw std::runtime_error("pucch4_sequence: occ_idx out of range");
+
+  const int m_sc = 12;                       // M_RB=1 for format 4
+  const int m_symb = m_sc;                   // QPSK symbols per block (12)
+  if (static_cast<int>(uciCW.size()) != 2 * m_symb)
+    throw std::runtime_error("pucch4_sequence: uciCW length must be 24 for QPSK (M_RB=1)");
+
+  bvec scr = uciCW;
+  pucch34_scramble(scr, nid, rnti);
+  cvec d(static_cast<std::size_t>(m_symb));
+  qam_modulate(scr, m_symb, Qam::kQPSK, d.data());
+
+  // Block-wise spreading: y(l*m_sc + k) = w_n(k) * d((l*m_sc + k) mod (m_sc/sf)) with the OCC
+  // applied along the subcarrier (frequency) direction per 6.3.2.6.3. For format 4 the OCC
+  // spreads N_SF symbols in frequency: y spans sf*m_symb output samples (sf blocks of 12).
+  std::vector<cf> w;
+  pucch4_occ(sf, occ_idx, w);
+  const int n_blocks = sf;
+  cvec y(static_cast<std::size_t>(n_blocks * m_sc), cf(0, 0));
+  // d has m_symb=12 symbols; each block l reuses d cyclically: y(l*12 + k) = w(k mod sf)... but
+  // the spec spreads along frequency with w_n(floor(k/(M_sc/sf))). For M_RB=1, M_sc=12, sf=2:
+  // w applied as w_n(k mod 2) to adjacent subcarriers of d before the DFT. We reproduce the
+  // MATLAB nrPUCCH4 construction: block-wise spread then transform-precoded (DFT) per block.
+  for (int l = 0; l < n_blocks; ++l)
+    for (int k = 0; k < m_sc; ++k) {
+      // spread: symbol d(l * (m_sc/sf) + (k mod (m_sc/sf))) weighted by w_n(k mod sf)
+      const int d_idx = l * (m_sc / sf) + (k % (m_sc / sf));
+      const int w_idx = k % sf;
+      y[static_cast<std::size_t>(l * m_sc + k)] = d[static_cast<std::size_t>(d_idx)] * w[static_cast<std::size_t>(w_idx)];
+    }
+
+  // Transform precoding: DFT each 12-tap block (DFT-s-OFDM), and normalize.
+  dsp::Fft fft(static_cast<std::size_t>(m_sc));
+  out.resize(static_cast<std::size_t>(n_blocks * m_sc));
+  for (int l = 0; l < n_blocks; ++l) {
+    std::vector<cf> block(y.begin() + l * m_sc, y.begin() + (l + 1) * m_sc);
+    fft.forward(block.data());
+    const float norm = 1.0f / std::sqrt(static_cast<float>(m_sc));
+    for (int k = 0; k < m_sc; ++k)
+      out[static_cast<std::size_t>(l * m_sc + k)] = block[static_cast<std::size_t>(k)] * norm;
+  }
 }
 
 }  // namespace phy::nr

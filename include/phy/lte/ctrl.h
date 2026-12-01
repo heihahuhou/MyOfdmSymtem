@@ -91,4 +91,11 @@ void lte_phich_reg_indices(const LteOfdmParams& p, int n_cell_id, int n_pdcch_sy
 void lte_pbch_indices(int n_rb, int n_cell_id, bool extended_cp, std::vector<int>& re,
                       std::vector<int>& ks, std::vector<int>& ls);
 
+// PBCH scrambling (TS 36.211 6.6.1): c_init = N_ID^cell, re-initialized every radio frame
+// with nf mod 4 == 0. `bits` is the 1920-bit (normal CP) codeword for the whole 40 ms TTI;
+// the scrambling sequence runs across all 1920 bits. Each of the 4 radio frames carries one
+// 240-symbol (480-bit) block at a different scrambling phase.
+void lte_pbch_scramble(bvec& bits, int n_cell_id);
+void lte_pbch_descramble_llr(fvec& llr, int n_cell_id);
+
 }  // namespace phy::lte

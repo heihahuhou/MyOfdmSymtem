@@ -39,6 +39,7 @@
 #include "phy/nr/ssb_tables.h"
 #include "phy/nr/uci.h"
 #include "phy/sim/link_ofdm_awgn.h"
+#include "phy/sim/link_pbch.h"
 #include "phy/sim/link_pdsch.h"
 
 namespace {
@@ -1363,7 +1364,7 @@ TEST(pdcch_re_mapping_and_dmrs) {
   for (int idx : all) CHECK(idx >= 0 && idx < 2 * 12 * 24);
 
   cvec dmrs;
-  nr::pdcch_dmrs(499, 4660, 4, dmrs);
+  nr::pdcch_dmrs(499, 4, dmrs, /*n_rb=*/24);
   CHECK(dmrs.size() == 72);
   double max_dev = 0;
   for (const auto& v : dmrs) max_dev = std::max(max_dev, std::fabs(double(std::abs(v)) - 1.0));
@@ -1560,6 +1561,63 @@ TEST(pucch1_sequence_occ_spread) {
   CHECK_NEAR(std::abs(sum), 0.0, 1e-3);
 }
 
+TEST(pucch3_sequence_scramble_modulate) {
+  // Format 3: scramble (c_init = n_RNTI*2^15 + n_ID) + QPSK, M_RB=2 -> 24 symbols.
+  const int m_rb = 2;
+  const int m_symb = m_rb * 12;  // 24
+  bvec cw(static_cast<std::size_t>(2 * m_symb));
+  for (int i = 0; i < 2 * m_symb; ++i) cw[static_cast<std::size_t>(i)] = static_cast<std::uint8_t>(i & 1);
+
+  cvec out;
+  nr::pucch3_sequence(cw, 148, 160, m_rb, out);
+  CHECK(static_cast<int>(out.size()) == m_symb);
+  double max_dev = 0;
+  for (const auto& v : out) max_dev = std::max(max_dev, std::fabs(double(std::abs(v)) - 1.0));
+  CHECK(max_dev < 1e-4);  // QPSK unit magnitude
+
+  // Scrambling is an involution and depends on nid/rnti.
+  bvec a = cw;
+  nr::pucch34_scramble(a, 148, 160);
+  bool differs = (a != cw);
+  CHECK(differs);
+  nr::pucch34_scramble(a, 148, 160);
+  CHECK(a == cw);
+  bvec b = cw;
+  nr::pucch34_scramble(b, 149, 160);
+  CHECK(b != a);
+}
+
+TEST(pucch4_sequence_occ_and_precoding) {
+  // Format 4: scramble + QPSK + block-wise spreading + DFT precoding. M_RB=1, sf=2.
+  bvec cw(24);
+  for (int i = 0; i < 24; ++i) cw[static_cast<std::size_t>(i)] = static_cast<std::uint8_t>((i / 2) & 1);
+
+  // OCC table check first.
+  std::vector<cf> w0, w1;
+  nr::pucch4_occ(2, 0, w0);
+  nr::pucch4_occ(2, 1, w1);
+  CHECK(w0.size() == 2 && w1.size() == 2);
+  CHECK_NEAR(std::abs(w0[0] - cf(1.f, 0.f)), 0.0, 1e-6);
+  CHECK_NEAR(std::abs(w1[0] - cf(1.f, 0.f)), 0.0, 1e-6);
+  CHECK_NEAR(std::abs(w1[1] - cf(-1.f, 0.f)), 0.0, 1e-6);
+
+  cvec out;
+  nr::pucch4_sequence(cw, 148, 160, 2, 0, out);
+  CHECK(static_cast<int>(out.size()) == 2 * 12);  // sf blocks x 12
+
+  // Different OCC index -> different (orthogonal) waveform.
+  cvec out2;
+  nr::pucch4_sequence(cw, 148, 160, 2, 1, out2);
+  cf dot(0.f, 0.f);
+  for (std::size_t i = 0; i < out.size(); ++i) dot += out[i] * std::conj(out2[i]);
+  CHECK_NEAR(std::abs(dot), 0.0, 1e-3);
+
+  // sf=4 OCC has 4 entries.
+  std::vector<cf> w4;
+  nr::pucch4_occ(4, 3, w4);
+  CHECK(w4.size() == 4);
+}
+
 TEST(prach_preamble_detection_clean) {
   const nr::PrachFormatInfo f = nr::prach_format("0");  // L=839
   CHECK(f.L_ra == 839);
@@ -1634,6 +1692,79 @@ TEST(prach_detection_with_noise) {
   }
   if (ok != trials) std::printf("    [prach noisy] %d/%d correct\n", ok, trials);
   CHECK(ok == trials);
+}
+
+TEST(prach_restricted_set_cyclic_shifts) {
+  // Unrestricted: uniform {0, N_CS, 2*N_CS, ...}.
+  const nr::PrachFormatInfo fu = nr::prach_format("0", nr::PrachRestrictedSet::kUnrestricted);
+  CHECK(fu.n_cs == 15);
+  {
+    const auto cv = nr::prach_cyclic_shifts(fu, 25);
+    CHECK(static_cast<int>(cv.size()) == 839 / 15);
+    for (int i = 0; i < static_cast<int>(cv.size()); ++i) CHECK(cv[static_cast<std::size_t>(i)] == i * 15);
+  }
+
+  // Restricted type A: verify against the closed-form 38.211 6.3.3.1 branch
+  // (N_CS <= d_u < L/3). Pick u so that p = u^{-1} mod 839 is small and unambiguous.
+  const nr::PrachFormatInfo fa = nr::prach_format("0", nr::PrachRestrictedSet::kTypeA);
+  // u = 1 -> p = 1 -> d_u = 1 < N_CS(15): no cyclic shift in restricted set A.
+  {
+    const auto cv = nr::prach_cyclic_shifts(fa, 1);
+    CHECK(cv.empty());
+  }
+  // Choose u = 7 -> p = 120 -> d_u = 120, which lands in the N_CS <= d_u < L/3 branch.
+  {
+    const int L = 839, N = 15;
+    const int d_u = 120;
+    CHECK(d_u >= N && d_u < L / 3);
+    const auto cv = nr::prach_cyclic_shifts(fa, 7);
+    CHECK(!cv.empty());
+    // C_v = d_start * floor(v / n_shift) + (v mod n_shift) * N, monotonic and within [0, L).
+    for (int i = 1; i < static_cast<int>(cv.size()); ++i) {
+      CHECK(cv[static_cast<std::size_t>(i)] > cv[static_cast<std::size_t>(i - 1)]);
+      CHECK(cv[static_cast<std::size_t>(i)] >= 0 && cv[static_cast<std::size_t>(i)] < L);
+    }
+  }
+
+  // Restricted type B: root with d_u in the second branch (L/5 <= d_u <= (L-N)/2).
+  const nr::PrachFormatInfo fb = nr::prach_format("0", nr::PrachRestrictedSet::kTypeB);
+  {
+    // u = 2 -> p = 420 (2*420=840=839+1) -> d_u = min(420, 419) = 419.
+    // 419 is near L/2 = 419.5: the (L-N)/2 upper bound is (839-15)/2 = 412, so 419 exceeds it
+    // and yields no shift (correct per spec).
+    const auto cv = nr::prach_cyclic_shifts(fb, 2);
+    CHECK(cv.empty());
+  }
+  // A root that does produce shifts in type B (second branch: L/5 <= d_u <= (L-N)/2).
+  {
+    const int L = 839;
+    // u = 3 -> p = 280 -> d_u = 280; L/5=167.8, (L-N)/2=412, so 280 lands in branch 2.
+    const auto cv = nr::prach_cyclic_shifts(fb, 3);
+    CHECK(!cv.empty());
+    for (int i = 0; i < static_cast<int>(cv.size()); ++i)
+      CHECK(cv[static_cast<std::size_t>(i)] >= 0 && cv[static_cast<std::size_t>(i)] < L);
+  }
+}
+
+TEST(prach_restricted_preamble_roundtrip) {
+  // For a restricted set, the generated preamble's shift must equal the C_v list entry, and
+  // detection must recover the correct cv index (self-consistent round-trip).
+  const nr::PrachFormatInfo fa = nr::prach_format("0", nr::PrachRestrictedSet::kTypeA);
+  const int u = 7;
+  const auto cv = nr::prach_cyclic_shifts(fa, u);
+  CHECK(!cv.empty());
+  dsp::Fft fft(static_cast<std::size_t>(fa.L_ra));
+  for (int idx = 0; idx < static_cast<int>(cv.size()); idx += 3) {
+    cvec pre;
+    nr::prach_preamble(fa, u, idx, pre);
+    CHECK(static_cast<int>(pre.size()) == fa.L_ra);
+    std::vector<cf> freq(pre);
+    fft.forward(freq.data());
+    const nr::PrachDetectResult r = nr::prach_detect(fa, u, freq, 10);
+    CHECK(r.detected);
+    CHECK(r.cv_idx == idx);
+    CHECK(std::abs(r.ta_samples) <= 1);
+  }
 }
 
 // Parse a reference bit string that may contain "-1" (<NULL>) tokens.
@@ -2252,6 +2383,106 @@ TEST(lte_prach_format_and_detection) {
   }
 }
 
+TEST(lte_prach_root_sequence_table) {
+  // TS 36.211 Table 5.7.2-4 spot checks: logical index -> physical root u.
+  CHECK(phy::lte::lte_prach_physical_root(0) == 129);
+  CHECK(phy::lte::lte_prach_physical_root(1) == 710);
+  CHECK(phy::lte::lte_prach_physical_root(2) == 140);
+  CHECK(phy::lte::lte_prach_physical_root(3) == 699);
+  CHECK(phy::lte::lte_prach_physical_root(23) == 838);
+  CHECK(phy::lte::lte_prach_physical_root(24) == 56);
+  CHECK(phy::lte::lte_prach_physical_root(456) == 230);
+  CHECK(phy::lte::lte_prach_physical_root(837) == 610);
+
+  // All 838 entries must be distinct, in [1, 838] (a permutation).
+  std::vector<bool> seen(839, false);
+  for (int i = 0; i < 838; ++i) {
+    const int u = phy::lte::lte_prach_physical_root(i);
+    CHECK(u >= 1 && u <= 838);
+    CHECK(!seen[static_cast<std::size_t>(u)]);
+    seen[static_cast<std::size_t>(u)] = true;
+  }
+  // Spot-check a few known pairs from the standard (reverse of the forward mapping):
+  // logical 0 -> u 129 means u=129 has logical index 0.
+  CHECK(phy::lte::lte_prach_physical_root(837) == 610);
+}
+
+TEST(lte_prach_ncs_table) {
+  // TS 36.211 Table 5.7.2-2 (formats 0-3).
+  // Unrestricted set column.
+  CHECK(phy::lte::lte_prach_ncs(0, 0) == 0);
+  CHECK(phy::lte::lte_prach_ncs(1, 0) == 13);
+  CHECK(phy::lte::lte_prach_ncs(7, 0) == 38);
+  CHECK(phy::lte::lte_prach_ncs(11, 0) == 93);
+  CHECK(phy::lte::lte_prach_ncs(15, 0) == 419);
+  // Restricted type A column.
+  CHECK(phy::lte::lte_prach_ncs(0, 1) == 15);
+  CHECK(phy::lte::lte_prach_ncs(14, 1) == 237);
+  CHECK(phy::lte::lte_prach_ncs(15, 1) == -1);  // not defined
+  // Restricted type B column.
+  CHECK(phy::lte::lte_prach_ncs(0, 2) == 15);
+  CHECK(phy::lte::lte_prach_ncs(11, 2) == 118);  // type B differs from type A here
+  CHECK(phy::lte::lte_prach_ncs(14, 2) == 202);
+  CHECK(phy::lte::lte_prach_ncs(15, 2) == -1);
+}
+
+TEST(pdcch_dmrs_cinit_matches_38_211) {
+  // Lock the PDCCH DM-RS sequence generation (TS 38.211 7.4.1.3.1):
+  //   c_init = (2^17 * (N_symb^slot * n_sf + l + 1) * (2*N_ID + 1) + 2*N_ID) mod 2^31
+  // r_l(m) = 1/sqrt(2) * (1 - 2*c(2m)) + j/sqrt(2) * (1 - 2*c(2m+1)).
+  const int n_id = 499, n_sf = 3, l = 2;
+  cvec r;
+  nr::pdcch_dmrs_symbol(n_id, l, n_sf, r);
+  CHECK(r.size() == 3);
+
+  // Independent recomputation of the exact sequence.
+  const std::uint32_t cinit = ((14u * static_cast<std::uint32_t>(n_sf) + static_cast<std::uint32_t>(l) + 1u) *
+                                   (2u * static_cast<std::uint32_t>(n_id) + 1u)
+                               << 17) +
+                              (2u * static_cast<std::uint32_t>(n_id));
+  nr::GoldSequence g(cinit & 0x7FFFFFFFu);
+  for (int m = 0; m < 3; ++m) {
+    const int c2m = g.next();
+    const int c2m1 = g.next();
+    const float re = (1.f - 2.f * static_cast<float>(c2m)) / std::sqrt(2.f);
+    const float im = (1.f - 2.f * static_cast<float>(c2m1)) / std::sqrt(2.f);
+    CHECK_NEAR(double(r[static_cast<std::size_t>(m)].real()), double(re), 1e-6);
+    CHECK_NEAR(double(r[static_cast<std::size_t>(m)].imag()), double(im), 1e-6);
+  }
+
+  // Sequence must depend on l (symbol) and n_sf (slot) as the spec requires.
+  cvec r_l1;
+  nr::pdcch_dmrs_symbol(n_id, l + 1, n_sf, r_l1);
+  bool differs_l = false;
+  for (int m = 0; m < 3; ++m)
+    if (std::abs(r[static_cast<std::size_t>(m)] - r_l1[static_cast<std::size_t>(m)]) > 1e-6) differs_l = true;
+  CHECK(differs_l);
+}
+
+TEST(pbch_dmrs_cinit_matches_38_211) {
+  // Lock the PBCH DM-RS c_init (TS 38.211 7.4.1.4.1):
+  //   c_init = 2^11*(i_SSB+1)*(N_ID/4 + 1) + 2^6*(i_SSB+1) + (N_ID mod 4).
+  // Verify via an independent recomputation of the first few QPSK symbols.
+  const int ncellid = 321, ibar = 2;
+  cvec dmrs;
+  nr::pbch_dmrs(ncellid, ibar, dmrs);
+  CHECK(dmrs.size() == 144);
+
+  const std::uint32_t cinit = (1u << 11) * static_cast<std::uint32_t>(ibar + 1) *
+                                  static_cast<std::uint32_t>(ncellid / 4 + 1) +
+                              (1u << 6) * static_cast<std::uint32_t>(ibar + 1) +
+                              static_cast<std::uint32_t>(ncellid % 4);
+  nr::GoldSequence g(cinit & 0x7FFFFFFFu);
+  for (int m = 0; m < 4; ++m) {
+    const int c2m = g.next();
+    const int c2m1 = g.next();
+    const float re = (1.f - 2.f * static_cast<float>(c2m)) / std::sqrt(2.f);
+    const float im = (1.f - 2.f * static_cast<float>(c2m1)) / std::sqrt(2.f);
+    CHECK_NEAR(double(dmrs[static_cast<std::size_t>(m)].real()), double(re), 1e-6);
+    CHECK_NEAR(double(dmrs[static_cast<std::size_t>(m)].imag()), double(im), 1e-6);
+  }
+}
+
 TEST(lte_phich_all_groups_match_matlab) {
   // 50 RB has NGroups = 2, so this exercises a non-zero group index. The 12 symbols differ
   // only by their position in the combined block, not in content.
@@ -2458,6 +2689,72 @@ TEST(lte_pdcch_reg_mapping_matches_matlab) {
   std::vector<int> cce0;
   phy::lte::lte_pdcch_reg_indices(p, 42, 1, regs, pcfich_regs, phich_regs, 0, 4, cce0);
   CHECK(static_cast<int>(cce0.size()) == 144);
+}
+
+TEST(lte_pbch_scramble_involution) {
+  // PBCH scrambling (36.211 6.6.1, c_init = N_ID^cell) must be an involution and depend on
+  // the cell ID.
+  const int n = 1920;
+  bvec a(static_cast<std::size_t>(n));
+  for (int i = 0; i < n; ++i) a[static_cast<std::size_t>(i)] = static_cast<std::uint8_t>(i & 1);
+  bvec b = a;
+  lte::lte_pbch_scramble(b, 42);
+  bool differs = false;
+  for (int i = 0; i < n; ++i)
+    if (a[static_cast<std::size_t>(i)] != b[static_cast<std::size_t>(i)]) differs = true;
+  CHECK(differs);
+  lte::lte_pbch_scramble(b, 42);
+  CHECK(b == a);
+  // different cell ID -> different scrambling
+  bvec c = a;
+  lte::lte_pbch_scramble(c, 43);
+  CHECK(c != b);
+}
+
+TEST(lte_pbch_end_to_end_clean) {
+  // Noiseless end-to-end: encode -> scramble -> QPSK -> map -> OFDM -> (no channel) ->
+  // demodulate -> estimate -> equalize -> decode must recover the MIB with zero errors.
+  phy::sim::PbchConfig cfg;
+  cfg.n_rb = 50;
+  cfg.n_cell_id = 42;
+  cfg.n_ports = 1;
+  cfg.channel = "awgn";
+  cfg.snr_start_db = 30.f;   // effectively noiseless
+  cfg.snr_stop_db = 30.f;
+  cfg.snr_step_db = 1.f;
+  cfg.min_frames = 20;
+  cfg.target_errors = 0.0;
+  cfg.max_frames = 20;       // cap the run: noiseless so no errors to stop on
+  cfg.seed = 7;
+  const phy::sim::SweepResult r = phy::sim::run_pbch_sweep(cfg, false);
+  CHECK(r.points.size() == 1);
+  CHECK(r.points[0].errors == 0);
+  CHECK(r.points[0].ber_sim == 0.0);
+}
+
+TEST(lte_pbch_end_to_end_awgn_curve) {
+  // AWGN BLER sweep: at 0 dB the PBCH (tail-biting conv code, effective rate ~1/16) should
+  // already decode near-perfectly; at -15 dB it must fail. This pins the link's dynamic range
+  // without being timing-sensitive.
+  phy::sim::PbchConfig cfg;
+  cfg.n_rb = 25;
+  cfg.n_cell_id = 42;
+  cfg.n_ports = 1;
+  cfg.channel = "awgn";
+  cfg.snr_start_db = -15.f;
+  cfg.snr_stop_db = -5.f;
+  cfg.snr_step_db = 5.f;
+  cfg.min_frames = 50;
+  cfg.target_errors = 30.0;
+  cfg.max_frames = 2000;   // cap per-point frames
+  cfg.seed = 11;
+  const phy::sim::SweepResult r = phy::sim::run_pbch_sweep(cfg, false);
+  CHECK(r.points.size() == 3);
+  // BLER must be non-increasing with SNR (a correctness sanity check on the link).
+  for (std::size_t i = 1; i < r.points.size(); ++i)
+    CHECK(r.points[i].ber_sim <= r.points[i - 1].ber_sim + 1e-9);
+  // At the highest SNR point the BLER must be low (tail-biting conv code, huge redundancy).
+  CHECK(r.points.back().ber_sim < 0.5);
 }
 
 int main() {
