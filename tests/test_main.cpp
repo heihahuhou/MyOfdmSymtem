@@ -280,6 +280,64 @@ TEST(qam_llr_recovers_bits_without_noise) {
   }
 }
 
+// Independent reference: runtime min-search over all PAM levels, with a code-bit test in the
+// inner loop (the original qam_llr algorithm). The optimized templated/pre-split version must
+// agree with it for every modulation order, both bit orders and several noise variances.
+TEST(qam_llr_matches_reference_maxlog) {
+  const auto norm = [](nr::Qam q) {
+    switch (q) {
+      case nr::Qam::kQPSK: return 1.f / std::sqrt(2.f);
+      case nr::Qam::kQAM16: return 1.f / std::sqrt(10.f);
+      case nr::Qam::kQAM64: return 1.f / std::sqrt(42.f);
+      default: return 1.f / std::sqrt(170.f);
+    }
+  };
+  const auto level = [](std::uint32_t code, int k) {
+    const std::uint32_t sign = (code >> (k - 1)) & 1u;
+    const std::uint32_t mag = code & ((1u << (k - 1)) - 1u);
+    const std::uint32_t gray = mag ^ (mag >> 1);
+    const float m = 1.f + 2.f * static_cast<float>(gray);
+    return sign ? -m : m;
+  };
+  rnd::Rng rng(777);
+  for (auto q : {nr::Qam::kQPSK, nr::Qam::kQAM16, nr::Qam::kQAM64, nr::Qam::kQAM256}) {
+    const int bps = nr::qam_bits(q);
+    const int k = bps / 2;
+    const int nlev = 1 << k;
+    std::vector<float> lev(static_cast<std::size_t>(nlev));
+    for (int c = 0; c < nlev; ++c) lev[static_cast<std::size_t>(c)] = level(static_cast<std::uint32_t>(c), k) * norm(q);
+
+    constexpr std::size_t n_sym = 257;
+    cvec sym(n_sym);
+    for (auto& v : sym) v = cf(4.f * rng.uniform() - 2.f, 4.f * rng.uniform() - 2.f);
+
+    for (float nv : {1e-3f, 0.1f, 1.0f}) {
+      for (auto order : {nr::BitOrder::kBlockI, nr::BitOrder::kInterleaved}) {
+        std::vector<float> got(static_cast<std::size_t>(n_sym * bps));
+        nr::qam_llr(sym.data(), n_sym, q, nv, got.data(), order);
+        const float inv_nv = 1.f / nv;
+        for (std::size_t s = 0; s < n_sym; ++s) {
+          const float rv[2] = {sym[s].real(), sym[s].imag()};
+          for (int a = 0; a < 2; ++a) {
+            for (int bit = 0; bit < k; ++bit) {
+              float d0 = 1e30f, d1 = 1e30f;
+              for (int c = 0; c < nlev; ++c) {
+                const float d = (rv[a] - lev[static_cast<std::size_t>(c)]) * (rv[a] - lev[static_cast<std::size_t>(c)]);
+                if (((static_cast<std::uint32_t>(c) >> (k - 1 - bit)) & 1u) == 0) d0 = std::min(d0, d);
+                else d1 = std::min(d1, d);
+              }
+              const float ref = (d1 - d0) * inv_nv;
+              const std::size_t idx = s * static_cast<std::size_t>(bps) +
+                  static_cast<std::size_t>((order == nr::BitOrder::kBlockI) ? (a * k + bit) : (2 * bit + a));
+              CHECK(std::fabs(got[idx] - ref) <= 1e-4f * (1.f + std::fabs(ref)));
+            }
+          }
+        }
+      }
+    }
+  }
+}
+
 TEST(qam_matches_38_211_table) {
   // Lock the bit-to-symbol mapping to TS 38.211 5.1 (interleaved: even bits -> I, odd -> Q).
   // Each entry is a full-symbol bit vector and its expected complex symbol, computed by hand
