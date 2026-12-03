@@ -5,7 +5,7 @@
 - 覆盖所有物理层信道（PDSCH/PUSCH/PDCCH/PUCCH/PBCH/SSB/PRACH + LTE 全信道 + 参考信号）。
 - 传统算法（Turbo/LDPC/Polar、LS/MMSE 信道估计、均衡、MIMO 预编码、HARQ、链路自适应）。
 - AI-PHY 框架（神经信道估计等，ONNX 推理 + PyTorch 离线训练）。
-- CPU 多核 OpenMP + AVX2/AVX512，零外部依赖即可构建。
+- CPU 多核 `std::thread` 并行 + AVX2 向量化，零外部依赖即可构建。
 
 ## 当前状态：M0–M4 主线完成（v0.7.2）
 
@@ -20,7 +20,7 @@
 
 ## 构建与运行
 
-依赖：MSYS2 UCRT64 的 `g++`（≥ 13，本机 14.2.0）。无需 CMake/Eigen/FFTW。
+Windows 快速路径：MSYS2 UCRT64 的 `g++`（≥ 13，本机 14.2.0）。跨平台路径：CMake 3.16+ 与 C++20 编译器（GCC/Clang/MSVC）。无需 Eigen/FFTW/MATLAB。
 
 ```powershell
 .\build.ps1 -All        # 构建（-Clean 全量重建，-Tests 只构建测试）
@@ -44,6 +44,19 @@
 .\bin\phy_sim.exe --sim pdsch_tdl --snr 0:6:1 --threads 4 --out results
 ```
 
+### CMake（可选，多平台）
+
+`build.ps1` 仍是 Windows 默认脚本；CMake 与它并存，不改现有产物布局逻辑。
+
+```powershell
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build --parallel
+ctest --test-dir build --output-on-failure
+.\build\bin\phy_sim.exe --config configs\nr_cpofdm_awgn_16qam.json --out results
+```
+
+Linux / macOS 把最后一行换成 `./build/bin/phy_sim --config configs/nr_cpofdm_awgn_16qam.json --out results`；生成器与平台无关。可用 `-DPHY_BUILD_TESTS=OFF` 只构建 CLI，或 `-DPHY_BUILD_APP=OFF` 只构建测试目标。
+
 ### 离线重生成数据表（仅需 Python 3，无需 MATLAB）
 
 源数据（`tools\data\*.csv`）与生成的头文件均已提交，正常构建/测试不需要执行以下步骤：
@@ -60,6 +73,8 @@ python tools\gen_lte_qpp.py --check
 ## 目录
 
 ```
+CMakeLists.txt 跨平台构建（库 + CLI + CTest）
+build.ps1     Windows / MSYS2 零依赖构建脚本
 include/phy/  公共头文件（common/dsp/nr/channel/est/coding/sim）
 src/          实现（对应头文件分层）
 apps/         CLI 入口 phy_sim

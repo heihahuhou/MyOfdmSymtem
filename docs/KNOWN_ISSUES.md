@@ -152,7 +152,7 @@ g=1 s=0 hi=1 → 索引 12..23 = [0,1,0,1,1,1,0,0,0,1,0,0]   ← 完全相同
 |---|---|---|
 | 16 | ~~`build.ps1` 无头文件依赖跟踪~~ ✅ 已解决 | `g++ -MMD -MF` 生成 `.d`，任一被包含头文件比 `.o` 新即重编（验证：touch `common/types.h` 精准重编 34/36），无需再手动 `-Clean` |
 | 17 | ~~大表重生成依赖本地 MATLAB~~ ✅ 已解决 | 源数据全部固化到 `tools/data/*.csv`（新增 `polar_reliability.csv`、`ssb_base_sequences.csv`）；3 个 Python 生成器改为仓库相对路径 + 离线输入 + `--check` 校验模式，重生成只需 Python 3；构建/测试完全不需要 MATLAB，`tools/*.m` 仅为历史参考脚本 |
-| 18 | 无 CMake | M9 处理 |
+| 18 | ~~无 CMake~~ ✅ 已解决 | 新增 `CMakeLists.txt`：静态库 + `phy_sim` + `phy_tests` + CTest，与 `build.ps1` 并存；支持 GCC/Clang/MSVC，Release 在 x86 上保持 `-march=native` 并在 MinGW 静态链接运行库 |
 
 ### 6.5 验收层面的空白
 

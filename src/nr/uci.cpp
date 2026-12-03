@@ -62,7 +62,6 @@ void uci_encode(const std::uint8_t* uci, int A, int Euci, bvec& out) {
   // when A is not a multiple of C, so every block is exactly K bits).
   const int Kp = (A + C - 1) / C;        // data bits per code block (ceil)
   const int K = Kp + L;                  // bits per code block (incl. CRC, no filler for UCI)
-  const int total = C * K;               // = A + C*L (exact for UCI since Kp*C >= A only by < C)
 
   out.clear();
   std::size_t data_pos = 0;

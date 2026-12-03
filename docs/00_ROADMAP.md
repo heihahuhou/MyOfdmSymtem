@@ -114,4 +114,4 @@
 
 ## M9 📦 打包、文档、发布
 
-- CMake 构建 + 多平台（Linux/macOS）、Docker、许可证声明、用户手册与 API 文档。
+- ✅ CMake 构建（`CMakeLists.txt`，与 `build.ps1` 并存）；剩余 Docker、许可证声明、用户手册与 API 文档。

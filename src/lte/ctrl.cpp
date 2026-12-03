@@ -256,7 +256,6 @@ void lte_pdcch_reg_indices(const LteOfdmParams& p, int n_cell_id, int n_pdcch_sy
                            std::vector<std::vector<int>>& regs, std::vector<int>& pcfich_regs,
                            std::vector<int>& phich_regs, int cce_start, int al, std::vector<int>& re) {
   const int n_sc = p.occupied_sc();
-  const int v_shift = n_cell_id % 6;
 
   // --- Control-region REG list (clause 6.2.4), frequency-first over symbols ---------------
   // Symbol 0: 2 REGs/RB (CRS-bearing). Symbols 1..n_pdcch_sym-1 (1/2 CRS ports): 3 REGs/RB,
