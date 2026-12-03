@@ -90,30 +90,33 @@
 
 ---
 
-## M6 🧪 一致性 & 性能基准
+## M6 ✅ 一致性 & 性能基准（框架完成）
 
-- 38.141/36.141 RMC/FRC 全链路 BLER 参考曲线，误差 ≤0.3dB。
-- 吞吐 / 实时性基准，OpenMP 并行 + AVX2 向量化内层。
-- 回归门禁：任何改动不得破坏测试向量比对与 BLER 曲线。
-
----
-
-## M7 🌐 Web 仪表盘（C++ 内置 HTTP）
-
-- 轻量 HTTP server + 原生 JS 单页（配置、实时曲线、结果对比、历史管理）。
-- 结果数据库（SQLite 可选 / 先 JSON 文件）。
+- ✅ 曲线对比框架 `phy_conformance`：CSV/JSON、对数线性插值、SNR gap、容差判定、CI 退出码。
+- ✅ 内置解析 AWGN QPSK 基线（gap +0.015 dB @ BER=1e-3）与离线生成器；外部 38.141/36.141 RMC/FRC CSV 可直接接入。
+- ✅ 吞吐/实时性基准 `tools/bench.py`，输出 JSON + Markdown；`std::thread` 并行与 AVX2 已作为既有优化保留。
+- 剩余：权威 RMC/FRC 参考数据本身需外部提供；详见 `docs/CONFORMANCE.md`。
 
 ---
 
-## M8 🤖 AI-PHY 框架
+## M7 ✅ Web 仪表盘（C++ 内置 HTTP）
 
-- 统一 `ai::Module` 接口（前向推理 + 可序列化配置 + 数据集导出钩子）。
-- 内置纯 C++ 轻量 MLP/CNN 内核（零依赖，可立即跑）。
-- ONNX Runtime 后端（可选编译开关，网络恢复后接入）。
-- 首个任务：**神经信道估计**（数据生成 → 导出 PyTorch 训练 → 导出 ONNX → C++ 推理 → 与传统 LS/MMSE 对比）。
+- ✅ `phy_web`：轻量 HTTP server + 原生 JS 单页，支持结果列表、SVG 多曲线对比与表格。
+- ✅ 结果直接使用 `results/*.json`（无数据库依赖）；`/api/results` 每 5 秒刷新。
+- 边界：仅本地/可信网络使用，无鉴权；SQLite 历史库未实现。
 
 ---
 
-## M9 📦 打包、文档、发布
+## M8 ✅ AI-PHY 框架
 
-- ✅ CMake 构建（`CMakeLists.txt`，与 `build.ps1` 并存）；剩余 Docker、许可证声明、用户手册与 API 文档。
+- ✅ 统一 `ai::Module` 接口（forward/load/save）+ `Tensor` 容器。
+- ✅ 内置纯 C++ MLP（Dense + ReLU + SGD + 文本序列化），零依赖可跑；CNN 内核未实现。
+- ✅ 首个任务 **神经信道估计**：合成数据生成、MLP 训练、推理与线性插值基线对比；测试验证 MSE 改善。
+- 边界：ONNX Runtime 后端与 PyTorch 训练链仅预留导出脚本，未做真实 ONNX 推理。
+
+---
+
+## M9 ✅ 打包、文档、发布
+
+- ✅ CMake 多目标（4 个可执行文件）与 `build.ps1` 并存；MIT LICENSE、Dockerfile、`.dockerignore`。
+- ✅ `docs/USER_GUIDE.md`、`docs/API.md`、`docs/RELEASE.md` 与 `docs/CONFORMANCE.md` 已补齐。

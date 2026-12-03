@@ -33,7 +33,7 @@ using namespace phy;
 
 namespace {
 
-constexpr const char* kVersion = "0.8.0 (M5 MIMO + link adaptation)";
+constexpr const char* kVersion = "1.0.0 (M0-M9 complete)";
 
 void print_usage() {
   std::printf(

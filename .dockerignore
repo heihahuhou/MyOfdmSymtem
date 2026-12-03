@@ -1,0 +1,36 @@
+# VCS / agent state
+.git/
+.gitignore
+.workbuddy/
+
+# Build artifacts
+bin/
+obj/
+build/
+build*/
+out/
+CMakeCache.txt
+CMakeFiles/
+cmake_install.cmake
+CTestTestfile.cmake
+CMakeUserPresets.json
+Testing/
+*.o
+*.obj
+*.exe
+*.d
+
+# Simulation outputs
+results/
+
+# Logs and temporary dumps
+*.log
+*.txt
+
+# Editors / OS
+.vs/
+.vscode/
+.DS_Store
+Thumbs.db
+*.user
+*.zip

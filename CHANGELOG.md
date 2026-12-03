@@ -2,6 +2,30 @@
 
 所有对用户可见的变更都记录在此。版本号遵循 `主.次.修订`：里程碑完成升"次"位，同一里程碑内的修复升"修订"位。每个版本对应一个 git tag，便于回退。
 
+## [1.0.0] — 2026-12-03（M6–M9 完成：一致性基准、Web、AI-PHY、发布 ✅）
+
+### 新增
+- **M6**：`phy/conformance` + `phy_conformance` 曲线对比工具；解析 AWGN QPSK 参考 CSV 与离线生成器；`tools/bench.py` 吞吐/实时性基准；关键链路补齐 `throughput_mbps`。
+- **M7**：零依赖 `phy_web` HTTP 服务器与原生 JS 单页仪表盘，支持 `results/*.json` 列表、SVG 多曲线对比、路径穿越防护；两套构建已加入 `phy_web` 目标。
+- **M8**：`phy::ai` Module/Tensor/零依赖 MLP + 神经信道估计任务；合成数据训练与线性插值基线对比；CSV 导出脚本。
+- **M9**：MIT `LICENSE`、多阶段 `Dockerfile`、`.dockerignore`、`docs/USER_GUIDE.md`、`docs/API.md`、`docs/RELEASE.md`、`docs/CONFORMANCE.md`。
+- `SweepResult::metrics` 扩展字段进入 JSON 报告，供仪表盘与一致性工具复用。
+
+### 修复
+- MinGW 下 `file_time_type` 与 `system_clock` epoch 不兼容导致 Web 模块编译失败：改用双时钟“现在”锚点换算。
+- Windows 链接增加 `ws2_32`，保证 HTTP 服务器与所有工具可执行文件正常链接。
+- AI 任务包装器的 `Mlp` 成员改为构造期初始化，消除默认构造函数错误。
+
+### 验证
+- `build.ps1 -All` 与 CMake/MinGW Makefiles 两条路径均构建成功；CTest 全绿。
+- **112 cases, 0 failed, 0 assertions failed**。
+- `ofdm_awgn` vs 解析 QPSK 基线：目标 BER=1e-3 处 SNR gap **+0.015 dB**。
+- `phy_web` 本地冒烟：`/` 与 `/app.js` 返回 200，`/api/results` 返回报告列表，路径穿越请求返回 400。
+- `tools/bench.py` 输出三组链路的 elapsed/throughput JSON 与 Markdown 报告。
+
+### 边界
+- RMC/FRC 权威参考曲线、完整 38.214 Type I 码本、多端口 DM-RS 非理想 CSI、Web 鉴权与 ONNX 后端尚未实现，详见 `docs/KNOWN_ISSUES.md`。
+
 ## [0.8.0] — 2026-12-03（M5：MIMO + 链路自适应 ✅）
 
 ### 新增

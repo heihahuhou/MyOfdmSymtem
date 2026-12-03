@@ -8,9 +8,14 @@
 #include <string>
 #include <vector>
 
+#include "phy/ai/module.h"
+#include "phy/ai/nn/mlp.h"
+#include "phy/ai/nn/tensor.h"
+#include "phy/ai/tasks/channel_estimation.h"
 #include "phy/common/json.h"
 #include "phy/common/mathx.h"
 #include "phy/common/random.h"
+#include "phy/conformance/compare.h"
 #include "phy/channel/delay_line.h"
 #include "phy/coding/conv.h"
 #include "phy/coding/crc.h"
@@ -2987,6 +2992,87 @@ TEST(pdsch_mimo_amc_selects_higher_mcs_with_snr) {
   CHECK(hi.metrics.at("cqi") > lo.metrics.at("cqi"));
   CHECK(hi.metrics.at("mcs_qam_bits") >= lo.metrics.at("mcs_qam_bits"));
   CHECK(hi.points[0].ber_sim < 0.5);
+}
+
+TEST(conformance_snr_gap_matches_tolerance) {
+  std::vector<conformance::CurvePoint> ref, sim;
+  for (int snr = 0; snr <= 10; ++snr) {
+    const double bler = std::exp(-static_cast<double>(snr));
+    ref.push_back({static_cast<double>(snr), bler});
+    sim.push_back({static_cast<double>(snr) + 0.25, bler});  // 0.25 dB worse
+  }
+  const auto pass = conformance::compare_curves(sim, ref, 1e-3, 0.3);
+  CHECK(pass.ok);
+  CHECK_NEAR(pass.gap_db, 0.25, 1e-6);
+  const auto fail = conformance::compare_curves(sim, ref, 1e-3, 0.1);
+  CHECK(!fail.ok);
+  CHECK_NEAR(conformance::snr_at_bler(ref, 1e-3), std::log(1000.0), 1e-6);
+}
+
+TEST(conformance_awgn_theory_reference_matches_qfunc) {
+  std::vector<conformance::CurvePoint> ref;
+  std::string err;
+  CHECK(conformance::load_curve_csv("tools/data/conformance/awgn_qpsk_theory.csv", ref, err));
+  CHECK(ref.size() > 20);
+  for (const auto& p : ref) {
+    const double expected = std::max(1e-15, math::qam_ber_awgn_theory(2, p.snr_db));
+    CHECK_NEAR(p.bler, expected, 1e-9);
+  }
+}
+
+TEST(sim_reports_nonzero_throughput) {
+  phy::sim::OfdmAwgnConfig cfg;
+  cfg.name = "throughput_test";
+  cfg.ofdm.mu = 1;
+  cfg.ofdm.n_rb = 4;
+  cfg.ofdm.n_fft = 64;
+  cfg.ofdm.n_sym = 14;
+  cfg.qam = nr::Qam::kQPSK;
+  cfg.snr_start_db = 10.f;
+  cfg.snr_stop_db = 10.f;
+  cfg.snr_step_db = 1.f;
+  cfg.min_slots = 16;
+  cfg.target_errors = 1.0;
+  cfg.max_bits = 200000;
+  const phy::sim::SweepResult r = phy::sim::run_ofdm_awgn_sweep(cfg, false);
+  CHECK(r.throughput_mbps > 0.0);
+  CHECK(r.elapsed_s > 0.0);
+}
+
+TEST(ai_mlp_forward_and_persistence) {
+  ai::nn::Mlp mlp({4, 8, 2});
+  ai::Tensor x({4});
+  x[0] = 0.1f; x[1] = -0.2f; x[2] = 0.3f; x[3] = 0.4f;
+  ai::Tensor y;
+  mlp.forward(x, y);
+  CHECK(y.size() == 2);
+  CHECK(std::isfinite(y[0]) && std::isfinite(y[1]));
+
+  const char* path = "ai_mlp_test.txt";
+  CHECK(mlp.save(path));
+  ai::nn::Mlp loaded({4, 8, 2});
+  CHECK(loaded.load(path));
+  ai::Tensor y2;
+  loaded.forward(x, y2);
+  CHECK(y2.size() == 2);
+  CHECK_NEAR(y[0], y2[0], 1e-6);
+  CHECK_NEAR(y[1], y2[1], 1e-6);
+  std::remove(path);
+}
+
+TEST(ai_neural_channel_estimator_beats_linear_interpolation) {
+  ai::tasks::ChannelEstConfig cfg;
+  cfg.num_subcarriers = 16;
+  cfg.num_pilots = 8;
+  cfg.hidden = {16};
+  ai::tasks::NeuralChannelEstimator est(cfg);
+  const float trained = est.train(120, 0.02f, 32, 0.03f, 192, 7u);
+  CHECK(std::isfinite(trained));
+  CHECK(est.baseline_mse() > 0.f);
+  CHECK(trained < est.baseline_mse());
+
+  const auto samples = est.make_dataset(16, 0.03f, 99u);
+  CHECK(est.mse(samples) > 0.f);
 }
 
 int main() {

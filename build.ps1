@@ -33,6 +33,8 @@ $includeDir = Join-Path $root 'include'
 $cxxflags = @('-std=c++20', "-I$includeDir", '-Wall', '-Wextra', '-Wno-unused-parameter')
 # std::thread-based parallelism needs no OpenMP; keep the binaries free of libgomp.
 $ldflags = @('-static-libgcc', '-static-libstdc++')
+# WinSock-based M7 HTTP server needs ws2_32 on Windows targets.
+if ($env:OS -eq 'Windows_NT') { $ldflags += '-lws2_32' }
 if ($Cfg -eq 'Release') {
   $cxxflags += @('-O3', '-march=native', '-DNDEBUG')
 } else {
@@ -43,6 +45,8 @@ if ($Cfg -eq 'Release') {
 $libSrcs = Get-ChildItem -Path (Join-Path $root 'src') -Recurse -Filter *.cpp | ForEach-Object { $_.FullName }
 $tools = @()
 if ($All -or -not $Tests) { $tools += @{ name = 'phy_sim'; src = (Join-Path $root 'apps/phy_sim.cpp') } }
+if ($All -or -not $Tests) { $tools += @{ name = 'phy_conformance'; src = (Join-Path $root 'apps/phy_conformance.cpp') } }
+if ($All -or -not $Tests) { $tools += @{ name = 'phy_web'; src = (Join-Path $root 'apps/phy_web.cpp') } }
 if ($All -or $Tests) { $tools += @{ name = 'phy_tests'; src = (Join-Path $root 'tests/test_main.cpp') } }
 
 $objFiles = @()

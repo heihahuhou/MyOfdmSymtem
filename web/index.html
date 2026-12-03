@@ -1,0 +1,73 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>PHYSim 仿真结果仪表盘</title>
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="brand-mark">PHY</span>
+      <div>
+        <h1>PHYSim 仿真结果仪表盘</h1>
+        <p>LTE/NR 物理层链路仿真 &middot; BER / BLER 曲线对比</p>
+      </div>
+    </div>
+    <span class="badge">零依赖 Web 界面</span>
+  </header>
+
+  <main class="layout">
+    <aside class="panel results-panel">
+      <div class="panel-head">
+        <h2>结果列表</h2>
+        <button id="refreshBtn" type="button">刷新</button>
+      </div>
+      <p class="hint">勾选多个结果即可叠加对比，列表每 5 秒自动刷新。</p>
+      <div id="resultList" class="result-list">
+        <p class="empty">正在加载结果...</p>
+      </div>
+      <p id="status" class="status">状态：正在连接服务器</p>
+    </aside>
+
+    <section class="content">
+      <div class="panel chart-panel">
+        <div class="panel-head">
+          <h2>BER / BLER vs SNR</h2>
+          <div class="metric-controls" role="group" aria-label="曲线指标">
+            <label><input type="radio" name="metric" value="ber" checked> BER</label>
+            <label><input type="radio" name="metric" value="bler"> BLER</label>
+          </div>
+        </div>
+        <div id="chart" class="chart" aria-label="BER/BLER 随 SNR 变化曲线"></div>
+        <div id="legend" class="legend"></div>
+        <p class="hint">BLER 优先使用结果中的 bler / bler_sim / fer 字段；未提供时按 errors/bits 估算。</p>
+      </div>
+
+      <div class="panel table-panel">
+        <div class="panel-head"><h2>数据明细</h2></div>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>结果</th>
+                <th>SNR (dB)</th>
+                <th>BER</th>
+                <th>BLER</th>
+                <th>错误比特</th>
+                <th>总比特</th>
+              </tr>
+            </thead>
+            <tbody id="tableBody">
+              <tr><td colspan="6" class="empty">请选择左侧结果以显示数据。</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <script src="/app.js"></script>
+</body>
+</html>

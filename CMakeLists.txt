@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.16)
 
 project(PHYSim
-  VERSION 0.7.3
+  VERSION 1.0.0
   DESCRIPTION "LTE/NR physical-layer link-level simulator"
   LANGUAGES CXX)
 
@@ -15,6 +15,8 @@ endif()
 set_property(CACHE CMAKE_BUILD_TYPE PROPERTY STRINGS Debug Release RelWithDebInfo MinSizeRel)
 
 option(PHY_BUILD_APP "Build the phy_sim command-line application" ON)
+option(PHY_BUILD_CONFORMANCE "Build the phy_conformance curve comparison tool" ON)
+option(PHY_BUILD_WEB "Build the phy_web dashboard server" ON)
 option(PHY_BUILD_TESTS "Build the unit test executable and CTest entry" ON)
 option(PHY_NATIVE_ARCH "Use -march=native for Release on supported x86 compilers" ON)
 option(PHY_STATIC_MINGW_RUNTIME "Statically link libgcc/libstdc++ on MinGW" ON)
@@ -36,6 +38,10 @@ target_include_directories(phy
     $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>)
 target_compile_features(phy PUBLIC cxx_std_20)
 target_link_libraries(phy PUBLIC Threads::Threads)
+if(WIN32)
+  # M7 HttpServer uses WinSock; link once on the library interface.
+  target_link_libraries(phy PUBLIC ws2_32)
+endif()
 
 if(MSVC)
   target_compile_options(phy PRIVATE /W4 /permissive-)
@@ -66,6 +72,20 @@ if(PHY_BUILD_APP)
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 endif()
 
+if(PHY_BUILD_CONFORMANCE)
+  add_executable(phy_conformance apps/phy_conformance.cpp)
+  target_link_libraries(phy_conformance PRIVATE phy)
+  set_target_properties(phy_conformance PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+endif()
+
+if(PHY_BUILD_WEB)
+  add_executable(phy_web apps/phy_web.cpp)
+  target_link_libraries(phy_web PRIVATE phy)
+  set_target_properties(phy_web PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+endif()
+
 if(PHY_BUILD_TESTS)
   enable_testing()
   add_executable(phy_tests tests/test_main.cpp)
@@ -90,4 +110,11 @@ install(DIRECTORY include/ DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
 install(DIRECTORY configs/ DESTINATION ${CMAKE_INSTALL_DATADIR}/physim/configs)
 if(PHY_BUILD_APP)
   install(TARGETS phy_sim RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
+endif()
+if(PHY_BUILD_CONFORMANCE)
+  install(TARGETS phy_conformance RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
+endif()
+if(PHY_BUILD_WEB)
+  install(TARGETS phy_web RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
+  install(DIRECTORY web/ DESTINATION ${CMAKE_INSTALL_DATADIR}/physim/web)
 endif()

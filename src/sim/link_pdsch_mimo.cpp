@@ -98,6 +98,7 @@ SweepResult run_pdsch_mimo_sweep(const PdschMimoConfig& cfg, bool verbose) {
 
   const int n_threads = resolve_threads(c.n_threads);
   const auto t0 = std::chrono::steady_clock::now();
+  std::uint64_t total_bits_all = 0;
   const int n_points = static_cast<int>(
       std::round((c.snr_stop_db - c.snr_start_db) / c.snr_step_db)) + 1;
   const float tx_gain = std::pow(10.f, c.tx_power_db / 20.f);
@@ -277,6 +278,7 @@ SweepResult run_pdsch_mimo_sweep(const PdschMimoConfig& cfg, bool verbose) {
     p.ber_sim = slots ? static_cast<double>(block_errors) / static_cast<double>(slots) : 0.0;
     p.ber_theory = 0.0;
     res.points.push_back(p);
+    total_bits_all += slots * static_cast<std::uint64_t>(A);
 
     // Per-point AMC/CSI state (constant over the point by design).
     res.metrics["pmi"] = pmi;
@@ -296,7 +298,7 @@ SweepResult run_pdsch_mimo_sweep(const PdschMimoConfig& cfg, bool verbose) {
 
   const auto t1 = std::chrono::steady_clock::now();
   res.elapsed_s = std::chrono::duration<double>(t1 - t0).count();
-  res.throughput_mbps = 0.0;
+  res.throughput_mbps = res.elapsed_s > 0.0 ? static_cast<double>(total_bits_all) / res.elapsed_s / 1e6 : 0.0;
   return res;
 }
 

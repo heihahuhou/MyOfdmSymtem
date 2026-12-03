@@ -1,6 +1,6 @@
-# 阶段盘点（v0.8.0）
+# 阶段盘点（v1.0.0）
 
-> 最后更新：本项目 107 个测试全绿、31 个版本标签、42 个库源文件 + 2 个入口源文件。
+> 最后更新：本项目 112 个测试全绿、31 个版本标签、46 个库源文件 + 3 个工具入口 + 1 个测试入口。
 
 ---
 
@@ -64,6 +64,31 @@
 - 验证：7 个新测试（矩阵求逆、码本正交、发射功率守恒、CSI/AMC 单调性、干扰可复现、AWGN 干净链路与线程无关、AMC 随 SNR 升阶），总计 107 cases 全绿。
 - 边界说明：当前码本是 M5 基线 DFT 码本，不是 38.214 Type I 全表；接收端使用理想 CSI（DM-RS 符号预留但尚未做多端口信道估计）。
 
+### M6 一致性与性能基准 ✅（v0.8.x）
+- `phy/conformance/compare.h` + `phy_conformance`：CSV/JSON 曲线读取、对数线性插值、`SNR gap = sim - ref`、BLER 最大偏差、容差判定与 JSON 汇总（CI 友好退出码）。
+- 内置数学锚定基线 `tools/data/conformance/awgn_qpsk_theory.csv`（`Pb = Q(sqrt(SNR))`），由 `tools/gen_awgn_theory_ref.py --check` 离线校验。
+  - 注意：这是等价基线，**不是** 38.141/36.141 RMC/FRC 权威曲线；外部参考可按同格式 CSV 直接接入。
+- 吞吐/实时性基准 `tools/bench.py`：三组固定链路，输出 `benchmark.json` / `benchmark.md`；`SweepResult::throughput_mbps` 已在全部关键链路填充。
+- 验证：新增 3 个测试（SNR gap、参考 CSV 解析式、吞吐非零），总计 110 cases 全绿；端到端 `ofdm_awgn` vs 理论曲线在目标 BER=1e-3 处 gap = **+0.015 dB**。
+- 详见 `docs/CONFORMANCE.md`。
+
+### M7 Web 仪表盘 ✅（v1.0.0）
+- `phy/web/http_server.h` + `src/web/http_server.cpp`：零依赖 HTTP 服务器，WinSock/POSIX 条件编译，静态资源与 `/api/results`、`/api/result` JSON API；路径穿越防护已验证（400）。
+- `apps/phy_web.cpp` + `web/{index.html,app.js,style.css}`：浅色单页，多结果叠加 SVG 曲线与结果表格，5 秒自动刷新。
+- 两套构建均已加入 `phy_web` 目标；Windows 自动链接 `ws2_32`。
+- 验证：本地启动后 `/`、`/app.js` 返回 200，`/api/results` 返回报告列表，穿越请求返回 400。
+
+### M8 AI-PHY ✅（v1.0.0）
+- `phy/ai`：统一 `Module` 接口、`Tensor` 容器、零依赖 MLP（Dense + ReLU + SGD + 文本序列化）。
+- 首个任务 `NeuralChannelEstimator`：从导频 LS 输入估计全带信道，生成合成训练数据；测试验证训练后 MSE 低于线性插值基线。
+- `tools/ai/export_channel_est.py` 提供权重/向量 CSV 导出，作为外部 PyTorch/ONNX 流程的参考接口。
+- 验证：2 个新测试（MLP 前向与持久化、神经信道估计优于线性插值）。
+
+### M9 打包与发布 ✅（v1.0.0）
+- `LICENSE`（MIT）、`Dockerfile`（多阶段：CMake 构建 + CTest + 最小运行时）、`.dockerignore`。
+- `docs/USER_GUIDE.md`、`docs/API.md`、`docs/RELEASE.md`：用户手册、API 参考与发布流程。
+- CMake 支持 4 个目标（`phy_sim`、`phy_conformance`、`phy_web`、`phy_tests`），与 `build.ps1` 并存。
+
 ---
 
 ## 二、剩余工作
@@ -89,10 +114,10 @@
 | 里程碑 | 内容 | 量级 |
 |---|---|---|
 | **M5 MIMO + 链路自适应** ✅ | 层映射/预编码、DFT 码本、2×2 编码链路、ZF 接收、CQI→MCS AMC、干扰与功率控制（详见上方 M5 小节） | 大 |
-| **M6 一致性基准** | 38.141 / 36.141 RMC/FRC 全链路 BLER，误差 ≤0.3 dB；吞吐/实时性基准；OpenMP + AVX2 向量化 | 中 |
-| **M7 Web 仪表盘** | C++ 内置 HTTP + 原生 JS 单页，配置/实时曲线/结果对比 | 中 |
-| **M8 AI-PHY** | `ai::Module` 接口、纯 C++ NN 内核、ONNX 后端、**首个任务：神经信道估计** | 大 |
-| **M9 打包发布** | CMake 多平台 ✅、许可证、用户手册 | 小 |
+| **M6 一致性基准** ✅ | 曲线对比框架 + 解析 AWGN 基线 + 吞吐/实时性基准；RMC/FRC 权威曲线仍待外部提供（见 `docs/CONFORMANCE.md`） | 中 |
+| **M7 Web 仪表盘** ✅ | 内置 HTTP + 原生 JS 多曲线对比页；API 与路径穿越防护已验证 | 中 |
+| **M8 AI-PHY** ✅ | `ai::Module` + Tensor + MLP + 神经信道估计；ONNX 后端留作可选扩展点 | 大 |
+| **M9 打包发布** ✅ | CMake 多平台、MIT 许可证、Docker、用户手册、API 与发布文档 | 小 |
 
 ---
 
@@ -154,6 +179,6 @@
 5. **测边界前先查有效范围**（PHICH 组数、N_SEQ 等）
 
 ### 测试策略
-- 107 个模块级单元测试（含 20+ 个 MATLAB 逐比特对照，参考数据已提交、离线可跑）
+- 112 个模块级单元测试（含 20+ 个 MATLAB 逐比特对照，参考数据已提交、离线可跑）
 - **回环测试只能证明自洽**，不能证明符合标准 —— 必须对照外部权威
 - 未通过的项降级为"诊断"并记入 `docs/KNOWN_ISSUES.md`，**不伪造通过**

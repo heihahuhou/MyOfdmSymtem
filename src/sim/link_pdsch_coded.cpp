@@ -87,6 +87,7 @@ SweepResult run_pdsch_coded_sweep(const PdschCodedConfig& cfg, bool verbose) {
   const int n_threads = resolve_threads(cfg.n_threads);
 
   const auto t0 = std::chrono::steady_clock::now();
+  std::uint64_t total_bits_all = 0;
 
   const int n_points = static_cast<int>(std::round((cfg.snr_stop_db - cfg.snr_start_db) / cfg.snr_step_db)) + 1;
   for (int ip = 0; ip < n_points; ++ip) {
@@ -287,6 +288,7 @@ SweepResult run_pdsch_coded_sweep(const PdschCodedConfig& cfg, bool verbose) {
     p.ber_sim = slots ? static_cast<double>(block_errors) / static_cast<double>(slots) : 0.0;
     p.ber_theory = slots ? static_cast<double>(total_tx) / static_cast<double>(slots) : 0.0;  // avg #tx (throughput indicator)
     res.points.push_back(p);
+    total_bits_all += slots * static_cast<std::uint64_t>(A);
     if (verbose) {
       std::printf("  SNR %6.2f dB : BLER=%.4e  err=%llu/%llu  avg_tx=%.2f  (A=%d C=%d K=%d Zc=%d G=%d)\n", snr_db,
                   p.ber_sim, static_cast<unsigned long long>(block_errors), static_cast<unsigned long long>(slots),
@@ -297,7 +299,7 @@ SweepResult run_pdsch_coded_sweep(const PdschCodedConfig& cfg, bool verbose) {
 
   const auto t1 = std::chrono::steady_clock::now();
   res.elapsed_s = std::chrono::duration<double>(t1 - t0).count();
-  res.throughput_mbps = 0.0;
+  res.throughput_mbps = res.elapsed_s > 0.0 ? static_cast<double>(total_bits_all) / res.elapsed_s / 1e6 : 0.0;
   return res;
 }
 
