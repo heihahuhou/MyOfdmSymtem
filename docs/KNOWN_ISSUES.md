@@ -143,15 +143,15 @@ g=1 s=0 hi=1 → 索引 12..23 = [0,1,0,1,1,1,0,0,0,1,0,0]   ← 完全相同
 | # | 问题 | 说明 |
 |---|---|---|
 | 13 | ~~Polar 只有 SC，无 SCL~~ ✅ 已解决 | `polar_decode_scl` 已实现（list 译码 + PM 剪枝），约 0.5~1 dB 增益潜力；默认链路仍用 SC，CA-SCL 可选 |
-| 14 | 仿真单线程 | 大扫描慢（M6 计划加 OpenMP） |
-| 15 | 无 AVX2/AVX512 向量化 | 同上 |
+| 14 | ~~仿真单线程~~ ✅ 已解决 | 10 条链路的帧循环全部用 `std::thread` 并行（`include/phy/sim/parallel.h`，每时隙独立派生种子 `seed + slot*golden_ratio`，结果与线程数无关）；`--threads N` / JSON `threads`，0 = 全核。4 线程约 3x 加速，移除多余的 `-fopenmp` 以免引入 libgomp DLL |
+| 15 | ~~无 AVX2/AVX512 向量化~~ ✅ 已解决 | `qam_llr` 改为编译期星座模板 + 按 bit 预分组 levels，内层为无分支 FMA+min，GCC `-march=native` 生成 256-bit AVX2（`vminps`/`vmulps`）；micro-benchmark 提速 4.7~11.8x（256QAM 70→14ms/1M 符号），加 `qam_llr_matches_reference_maxlog` 锁定与参考实现一致 |
 
 ### 6.4 工程层面
 
 | # | 问题 | 说明 |
 |---|---|---|
-| 16 | `build.ps1` 无头文件依赖跟踪 | 改共享头文件后必须 `-Clean` |
-| 17 | 大表重生成依赖本地 MATLAB | `tools/*.m` 与 `tools/data/*.csv` |
+| 16 | ~~`build.ps1` 无头文件依赖跟踪~~ ✅ 已解决 | `g++ -MMD -MF` 生成 `.d`，任一被包含头文件比 `.o` 新即重编（验证：touch `common/types.h` 精准重编 34/36），无需再手动 `-Clean` |
+| 17 | ~~大表重生成依赖本地 MATLAB~~ ✅ 已解决 | 源数据全部固化到 `tools/data/*.csv`（新增 `polar_reliability.csv`、`ssb_base_sequences.csv`）；3 个 Python 生成器改为仓库相对路径 + 离线输入 + `--check` 校验模式，重生成只需 Python 3；构建/测试完全不需要 MATLAB，`tools/*.m` 仅为历史参考脚本 |
 | 18 | 无 CMake | M9 处理 |
 
 ### 6.5 验收层面的空白

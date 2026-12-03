@@ -14,7 +14,7 @@
 - **M2** 信道编码族：CRC、LDPC（编/译/速率匹配）、Polar、Turbo、卷积码/Viterbi、码块分段。
 - **M3** NR 物理信道：PDSCH（BLER + HARQ）、PUSCH（DFT-s-OFDM）、PDCCH、PUCCH format 2、PBCH/SSB、PRACH。
 - **M4** LTE 全信道：帧结构/CP-OFDM、SC-FDMA、CRS、PDSCH/PUSCH/PDCCH/PCFICH/PBCH/PHICH/PUCCH1/PRACH。
-- **78 个单元测试全绿**，信道编码逐比特对齐 MATLAB（本机 5G/LTE Toolbox 数据提取）。
+- **100 个单元测试全绿**，信道编码逐比特对齐 MATLAB 参考数据（数据已提交，测试离线可跑，无需安装 MATLAB）。
 
 > 收尾项与技术债见 `docs/STATUS.md` 与 `docs/KNOWN_ISSUES.md`。
 
@@ -39,7 +39,23 @@
 .\bin\phy_sim.exe --sim pdsch_coded --qam 16qam --mu 1 --rb 25 --snr 6:8:0.5 --code-rate 0.5 --max-retx 1 --out results
 
 # 浏览器打开 results\<name>.html 查看曲线
+
+# 多线程：--threads 4（0 = 使用全部核心），结果与线程数无关
+.\bin\phy_sim.exe --sim pdsch_tdl --snr 0:6:1 --threads 4 --out results
 ```
+
+### 离线重生成数据表（仅需 Python 3，无需 MATLAB）
+
+源数据（`tools\data\*.csv`）与生成的头文件均已提交，正常构建/测试不需要执行以下步骤：
+
+```powershell
+python tools\gen_nr_tables.py --check    # 校验头文件与 CSV 是否一致
+python tools\gen_ssb_tables.py --check
+python tools\gen_lte_qpp.py --check
+# 去掉 --check 即从 CSV 重新生成头文件（相对路径，可从任意目录调用）
+```
+
+`tools\*.m` 是历史 MATLAB 参考脚本，仅用于重新生成对照数据，不参与构建。
 
 ## 目录
 
@@ -49,7 +65,8 @@ src/          实现（对应头文件分层）
 apps/         CLI 入口 phy_sim
 tests/        单元测试（自研微型框架）
 configs/      JSON 仿真配置
-tools/        数据表生成工具（依赖本机 MATLAB，生成结果已提交）
+tools/        Python 数据表生成器（离线，源 CSV 与生成的头文件均已提交；
+              *.m 为历史 MATLAB 参考脚本，构建/测试均不需要）
 docs/         路线图与架构文档
 results/      仿真输出（不入库）
 ```
