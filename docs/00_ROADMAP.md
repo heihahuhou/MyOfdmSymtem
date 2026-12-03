@@ -80,22 +80,24 @@
 
 ---
 
-## M5 ✅ MIMO + 链路自适应（v0.8.0）
+## M5 ✅ MIMO + 链路自适应（v1.1.0 升级）
 
-- ✅ 层映射/预编码：`include/phy/mimo/`，DFT 基线码本（2/4/8 端口，1–4 层，正交性已测试）。
+- ✅ 层映射/预编码：`include/phy/mimo/`；38.214 Type I 单面板双极化码本（1/2/4/8 端口、1–4 层、i1/i2、4x1/2x2 面板），DFT 基线保留为 `dft_*`。
 - ✅ CSI 反馈（容量最大化的 PMI/RI + CQI）、CQI→MCS 映射、AMC、标量功率控制。
 - ✅ 多用户/多小区快照干扰（叠加式）。
-- ✅ 2×2 LDPC 编码空间复用链路：`phy_sim --sim pdsch_mimo`；ZF 接收 + 逐层有效噪声 LLR，AWGN/Rayleigh 可跑。
-- 边界：完整 38.214 Type I 双极化码本、多端口 DM-RS 非理想 CSI 估计尚未实现，见 `docs/KNOWN_ISSUES.md`。
+- ✅ 多端口 DM-RS 非理想 CSI：Type 1 单符号 1/2/4/8 端口、CDM/OCC 分离、参数化四抽头 LS 估计；`--csi ideal` 可对照。
+- ✅ 2×2/4×4/8×8 LDPC 编码空间复用链路：`phy_sim --sim pdsch_mimo`；ZF 接收 + 逐层有效噪声 LLR，AWGN/频率相关 Rayleigh 可跑。
+- 边界：DM-RS 限单符号与四抽头模型；Type I 限单面板 codebookMode 1、1–4 层。
 
 ---
 
-## M6 ✅ 一致性 & 性能基准（框架完成）
+## M6 ✅ 一致性 & 性能基准（v1.1.0 升级）
 
 - ✅ 曲线对比框架 `phy_conformance`：CSV/JSON、对数线性插值、SNR gap、容差判定、CI 退出码。
-- ✅ 内置解析 AWGN QPSK 基线（gap +0.015 dB @ BER=1e-3）与离线生成器；外部 38.141/36.141 RMC/FRC CSV 可直接接入。
+- ✅ FRC 单点门限模式 `--anchor`：内置 TS 38.101-4 / TS 36.101 两条公开引用的 70% 吞吐门限，CSV 带来源与免责声明。
+- ✅ 内置解析 AWGN QPSK 基线（gap +0.015 dB @ BER=1e-3）与离线生成器；外部完整 RMC/FRC CSV 可直接接入。
 - ✅ 吞吐/实时性基准 `tools/bench.py`，输出 JSON + Markdown；`std::thread` 并行与 AVX2 已作为既有优化保留。
-- 剩余：权威 RMC/FRC 参考数据本身需外部提供；详见 `docs/CONFORMANCE.md`。
+- 剩余：完整 38.141/36.141 RMC/FRC BLER 曲线需授权原文或仪表数据；详见 `docs/CONFORMANCE.md`。
 
 ---
 

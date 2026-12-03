@@ -4,22 +4,22 @@
 
 - 覆盖所有物理层信道（PDSCH/PUSCH/PDCCH/PUCCH/PBCH/SSB/PRACH + LTE 全信道 + 参考信号）。
 - 传统算法（Turbo/LDPC/Polar、LS/MMSE 信道估计、均衡、MIMO 预编码、HARQ、链路自适应）。
-- AI-PHY 框架（神经信道估计等，ONNX 推理 + PyTorch 离线训练）。
+- AI-PHY 框架（神经信道估计等，纯 C++ MLP + PyTorch/ONNX 导出接口预留）。
 - CPU 多核 `std::thread` 并行 + AVX2 向量化，零外部依赖即可构建。
 
-## 当前状态：M0–M9 主线完成（v1.0.0）
+## 当前状态：M0–M9 主线完成（v1.1.0）
 
 - **M0** 工程骨架：CP-OFDM、QAM、Gold 序列、FFT、AWGN 链路、CSV/JSON/HTML 报告。
 - **M1** DM-RS + 信道估计 + TDL 信道（EPA/EVA/ETU/TDL-A）。
 - **M2** 信道编码族：CRC、LDPC（编/译/速率匹配）、Polar、Turbo、卷积码/Viterbi、码块分段。
 - **M3** NR 物理信道：PDSCH（BLER + HARQ）、PUSCH（DFT-s-OFDM）、PDCCH、PUCCH format 2、PBCH/SSB、PRACH。
 - **M4** LTE 全信道：帧结构/CP-OFDM、SC-FDMA、CRS、PDSCH/PUSCH/PDCCH/PCFICH/PBCH/PHICH/PUCCH1/PRACH。
-- **M5** MIMO + 链路自适应：层映射/预编码、DFT 码本、2×2 编码链路、ZF 接收、CQI→MCS AMC、干扰与功率控制。
-- **M6** 一致性与性能基准：`phy_conformance` 曲线对比、解析 AWGN 基线、`tools/bench.py` 吞吐基准。
+- **M5** MIMO + 链路自适应：层映射/预编码、38.214 Type I 双极化码本（保留 DFT 基线）、多端口 DM-RS 非理想 CSI、2×2/4×4/8×8 编码链路、ZF 接收、CQI→MCS AMC、干扰与功率控制。
+- **M6** 一致性与性能基准：`phy_conformance` 曲线对比 + 3GPP FRC 单点门限（anchor）模式、解析 AWGN 基线、`tools/bench.py` 吞吐基准。
 - **M7** Web 仪表盘：`phy_web` 内置 HTTP + 原生 JS 多曲线对比。
 - **M8** AI-PHY：`ai::Module`/Tensor/MLP + 神经信道估计示例。
 - **M9** 打包发布：CMake 多目标、MIT LICENSE、Docker、用户手册与 API 文档。
-- **112 个单元测试全绿**，信道编码逐比特对齐 MATLAB 参考数据（数据已提交，测试离线可跑，无需安装 MATLAB）。
+- **119 个单元测试全绿**，信道编码逐比特对齐 MATLAB 参考数据（数据已提交，测试离线可跑，无需安装 MATLAB）。
 
 > 收尾项与技术债见 `docs/STATUS.md` 与 `docs/KNOWN_ISSUES.md`。
 
@@ -70,6 +70,8 @@ Linux / macOS 把最后一行换成 `./build/bin/phy_sim --config configs/nr_cpo
 ```powershell
 # M6：与参考曲线比较（详见 docs/CONFORMANCE.md）
 .\bin\phy_conformance.exe --sim results\nr_ofdm_awgn_qpsk.json --ref tools\data\conformance\awgn_qpsk_theory.csv --target 0.001 --tol 0.3
+# 3GPP FRC 单点门限（70% 吞吐 → BLER≤0.30）
+.\bin\phy_conformance.exe --sim results\my_frc.json --ref tools\data\conformance\nr_fr1_pdsch_frc_anchors.csv --anchor --tol 0.3
 python tools\bench.py --exe bin\phy_sim.exe --out results\benchmark --repeat 3 --threads 0
 
 # M7：启动 Web 仪表盘，然后浏览器打开 http://127.0.0.1:8080

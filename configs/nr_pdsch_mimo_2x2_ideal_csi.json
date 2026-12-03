@@ -1,0 +1,41 @@
+{
+  "name": "nr_pdsch_mimo_2x2_ideal_csi",
+  "ofdm": {
+    "mu": 1,
+    "n_rb": 25,
+    "n_fft": 0,
+    "n_sym": 14
+  },
+  "modulation": {
+    "qam": "qpsk",
+    "bit_order": "interleaved"
+  },
+  "sweep": {
+    "snr_start_db": 0,
+    "snr_stop_db": 20,
+    "snr_step_db": 2
+  },
+  "stop": {
+    "target_errors": 200,
+    "max_bits": 20000000,
+    "min_slots": 200
+  },
+  "seed": 20240501,
+  "rnti": 4660,
+  "threads": 0,
+  "code_rate": 0.5,
+  "mimo": {
+    "n_tx": 2,
+    "n_rx": 2,
+    "layers": 2,
+    "pmi": -1,
+    "amc": true,
+    "channel": "rayleigh",
+    "csi": "ideal",
+    "n_id": 0,
+    "dmrs_l0": 2,
+    "ldpc_iter": 20,
+    "sir_db": 90,
+    "tx_power_db": 0
+  }
+}

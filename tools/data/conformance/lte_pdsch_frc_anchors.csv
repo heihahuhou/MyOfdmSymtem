@@ -1,0 +1,8 @@
+# LTE PDSCH FRC performance anchor (single-point ceiling, not a full curve).
+# Spec: 3GPP TS 36.101, Table 8.2.1.4.2-2.
+# Quoted requirement: R.11, 2x2 spatial multiplexing, ETU70, >=70% throughput at SNR 14.3 dB.
+# 70% throughput is represented here as a BLER ceiling of 0.30.
+# Source of the quoted values: https://www.mathworks.com/company/technical-articles/running-lte-conformance-tests.html
+# For formal conformance, verify against the licensed 3GPP/ETSI PDF.
+snr_db,bler,throughput_min,configuration,channel,spec,table
+14.3,0.30,0.70,R.11 2x2 spatial multiplexing,ETU70,TS 36.101,8.2.1.4.2-2

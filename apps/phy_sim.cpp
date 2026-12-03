@@ -33,7 +33,7 @@ using namespace phy;
 
 namespace {
 
-constexpr const char* kVersion = "1.0.0 (M0-M9 complete)";
+constexpr const char* kVersion = "1.1.0 (M5/M6 upgrades: DM-RS CSI, Type I codebook, FRC anchors)";
 
 void print_usage() {
   std::printf(
@@ -61,7 +61,9 @@ void print_usage() {
       "  --channel <name>      (pdsch_tdl) awgn|epa|eva|etu|tdl_a\n"
       "  --doppler <hz>        (pdsch_tdl) Doppler frequency\n"
       "  --ds <ns>             (pdsch_tdl) delay spread for tdl_a\n"
-      "  --dmrs-l0 <n>         (pdsch_tdl) DM-RS symbol index\n"
+      "  --dmrs-l0 <n>         (pdsch_tdl/pdsch_mimo) DM-RS symbol index\n"
+      "  --csi <dmrs|ideal>    (pdsch_mimo) non-ideal DM-RS estimate vs reference ideal CSI\n"
+      "  --n-id <n>            (pdsch_mimo) DM-RS scrambling identity\n"
       "  --n-tx <n> --n-rx <n> --layers <n>  (pdsch_mimo) antenna/layer counts\n"
       "  --pmi <n>             (pdsch_mimo) precoder index; -1 = auto\n"
       "  --amc <0|1>           (pdsch_mimo) CQI-driven MCS adaptation\n"
@@ -143,7 +145,8 @@ bool apply_cli(sim::LinkConfig& cfg, const std::map<std::string, std::string>& k
                  k == "fade-mode" || k == "est-smooth" || k == "code-rate" || k == "ldpc-iter" || k == "max-retx" ||
                  k == "transform-precoding" || k == "ncellid" || k == "ibar-ssb" || k == "Lssb" || k == "dci-len" ||
                  k == "al" || k == "pdcch-sym" || k == "tbs" || k == "phich-ng" || k == "n-tx" || k == "n-rx" ||
-                 k == "layers" || k == "pmi" || k == "amc" || k == "sir-db" || k == "tx-power-db") {
+                 k == "layers" || k == "pmi" || k == "amc" || k == "sir-db" || k == "tx-power-db" ||
+                 k == "csi" || k == "n-id") {
         // handled elsewhere (apply_pdsch_cli / main)
       } else {
         err = "unknown option --" + k;
@@ -399,6 +402,8 @@ int main(int argc, char** argv) {
         if (m.has("tx_power_db")) cfg.tx_power_db = static_cast<float>(m["tx_power_db"].as_double(cfg.tx_power_db));
         if (m.has("channel")) cfg.channel = m["channel"].as_string(cfg.channel);
         if (m.has("dmrs_l0")) cfg.dmrs_l0 = m["dmrs_l0"].as_int(cfg.dmrs_l0);
+        if (m.has("csi")) cfg.csi = m["csi"].as_string(cfg.csi);
+        if (m.has("n_id")) cfg.n_id = m["n_id"].as_int(cfg.n_id);
         if (m.has("ldpc_iter")) cfg.ldpc_iter = m["ldpc_iter"].as_int(cfg.ldpc_iter);
       } catch (const std::exception& e) { std::cerr << "config error: " << e.what() << "\n"; return 1; }
     }
@@ -416,14 +421,17 @@ int main(int argc, char** argv) {
     if (const auto it = kv.find("code-rate"); it != kv.end()) cfg.code_rate = std::stod(it->second);
     if (const auto it = kv.find("channel"); it != kv.end()) cfg.channel = it->second;
     if (const auto it = kv.find("dmrs-l0"); it != kv.end()) cfg.dmrs_l0 = std::stoi(it->second);
+    if (const auto it = kv.find("csi"); it != kv.end()) cfg.csi = it->second;
+    if (const auto it = kv.find("n-id"); it != kv.end()) cfg.n_id = std::stoi(it->second);
     if (const auto it = kv.find("ldpc-iter"); it != kv.end()) cfg.ldpc_iter = std::stoi(it->second);
     finalize_common(cfg);
 
     std::printf("PHYSim %s\n", kVersion);
     std::printf("link  : %s\nwave  : CP-OFDM, mu=%d (%.0f kHz), n_fft=%d, n_rb=%d, n_sym=%d\n", cfg.name.c_str(),
                 cfg.ofdm.mu, cfg.ofdm.scs_khz(), cfg.ofdm.n_fft, cfg.ofdm.n_rb, cfg.ofdm.n_sym);
-    std::printf("mimo  : %dTx%dRx, layers=%d, pmi=%d, amc=%d, channel=%s, sir=%.1f dB, tx_power=%.1f dB\n", cfg.n_tx,
-                cfg.n_rx, cfg.n_layers, cfg.pmi, cfg.amc ? 1 : 0, cfg.channel.c_str(), cfg.sir_db, cfg.tx_power_db);
+    std::printf("mimo  : %dTx%dRx, layers=%d, pmi=%d, amc=%d, channel=%s, csi=%s, sir=%.1f dB, tx_power=%.1f dB\n",
+                cfg.n_tx, cfg.n_rx, cfg.n_layers, cfg.pmi, cfg.amc ? 1 : 0, cfg.channel.c_str(), cfg.csi.c_str(),
+                cfg.sir_db, cfg.tx_power_db);
     std::printf("sweep : SNR %.1f..%.1f dB step %.1f, min_slots=%d\n\n", cfg.snr_start_db, cfg.snr_stop_db,
                 cfg.snr_step_db, cfg.min_slots);
 
@@ -435,6 +443,9 @@ int main(int argc, char** argv) {
       std::printf("\nCSI   : CQI=%d, Qm=%d, R=%.2f, SE=%.2f bps/Hz\n", static_cast<int>(res.metrics["cqi"]),
                   static_cast<int>(res.metrics["mcs_qam_bits"]), res.metrics["code_rate"],
                   res.metrics["spectral_efficiency"]);
+    if (res.metrics.count("dmrs_mse"))
+      std::printf("CSI   : channel MSE=%.5f (dmrs=%d)\n", res.metrics["dmrs_mse"],
+                  static_cast<int>(res.metrics["dmrs_csi"]));
     std::printf("elapsed %.2f s\n", res.elapsed_s);
     return write_outputs(out_dir, res) ? 0 : 1;
   }

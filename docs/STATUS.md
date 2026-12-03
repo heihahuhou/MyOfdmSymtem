@@ -1,6 +1,6 @@
-# 阶段盘点（v1.0.0）
+# 阶段盘点（v1.1.0）
 
-> 最后更新：本项目 112 个测试全绿、31 个版本标签、46 个库源文件 + 3 个工具入口 + 1 个测试入口。
+> 最后更新：本项目 119 个测试全绿、31 个版本标签、46 个库源文件 + 3 个工具入口 + 1 个测试入口。
 
 ---
 
@@ -57,20 +57,21 @@
 | PHICH（全组） | ✅ | vs `ltePHICH`（50 RB 两组） |
 | PRACH 前导 + 检测 | ✅ | 格式表 + 检测 |
 
-### M5 MIMO + 链路自适应 ✅（v0.8.0）
-- `include/phy/mimo/` + `src/mimo/`：复数矩阵原语、DFT 码本（IEEE 754 正交性校验）、层映射/预编码、容量驱动的 PMI/RI/CQI、CQI→MCS AMC、快照干扰模型。
-- `phy_sim --sim pdsch_mimo`：2×2 编码空间复用链路，频率选择性 Rayleigh / AWGN 信道，ZF 接收 + 逐层有效噪声 LLR，LDPC 端到端 BLER。
-- `--n-tx/--n-rx/--layers/--pmi/--amc/--sir-db/--tx-power-db` 与 `configs/nr_pdsch_mimo_2x2.json` 完整配置入口。
-- 验证：7 个新测试（矩阵求逆、码本正交、发射功率守恒、CSI/AMC 单调性、干扰可复现、AWGN 干净链路与线程无关、AMC 随 SNR 升阶），总计 107 cases 全绿。
-- 边界说明：当前码本是 M5 基线 DFT 码本，不是 38.214 Type I 全表；接收端使用理想 CSI（DM-RS 符号预留但尚未做多端口信道估计）。
+### M5 MIMO + 链路自适应 ✅（v1.1.0 升级）
+- `include/phy/mimo/` + `src/mimo/`：复数矩阵原语、层映射/预编码、容量驱动的 PMI/RI/CQI、CQI→MCS AMC、快照干扰模型。
+- **38.214 Type I 单面板双极化码本**：1/2/4/8 端口、1–4 层、i1/i2 PMI 解码、4x1/2x2 面板；DFT 基线保留为 `dft_*` 对照。
+- **多端口 DM-RS 非理想 CSI**：1/2/4/8 端口 Type 1 单符号导频、CDM/OCC 分离、参数化四抽头 LS 估计；默认启用，`--csi ideal` 对照，报告含 `dmrs_mse`。
+- `phy_sim --sim pdsch_mimo`：2×2/4×4/8×8 编码空间复用链路，四抽头频率相关 Rayleigh / AWGN 信道，ZF 接收 + 逐层有效噪声 LLR，LDPC 端到端 BLER。
+- 验证：20 dB 2×2 DM-RS CSI 的 MSE≈0.0016、BLER=0；4T4R/8T8R PMI 自动搜索链路冒烟通过；共 119 cases 全绿。
+- 边界：DM-RS 限定单符号 type 1、四抽头信道模型；Type I 限定单面板 codebookMode 1、1–4 层。
 
-### M6 一致性与性能基准 ✅（v0.8.x）
+### M6 一致性与性能基准 ✅（v1.1.0 升级）
 - `phy/conformance/compare.h` + `phy_conformance`：CSV/JSON 曲线读取、对数线性插值、`SNR gap = sim - ref`、BLER 最大偏差、容差判定与 JSON 汇总（CI 友好退出码）。
+- **FRC 单点门限模式 `--anchor`**：内置 TS 38.101-4 Table 5.2.2.1.1-3（NR FR1 QPSK R=0.30 / TDLC300-100 @0.2 dB）与 TS 36.101 Table 8.2.1.4.2-2（LTE R.11 2×2 / ETU70 @14.3 dB），70% 吞吐映射为 BLER≤0.30；CSV 中保留来源与免责声明。
 - 内置数学锚定基线 `tools/data/conformance/awgn_qpsk_theory.csv`（`Pb = Q(sqrt(SNR))`），由 `tools/gen_awgn_theory_ref.py --check` 离线校验。
-  - 注意：这是等价基线，**不是** 38.141/36.141 RMC/FRC 权威曲线；外部参考可按同格式 CSV 直接接入。
 - 吞吐/实时性基准 `tools/bench.py`：三组固定链路，输出 `benchmark.json` / `benchmark.md`；`SweepResult::throughput_mbps` 已在全部关键链路填充。
-- 验证：新增 3 个测试（SNR gap、参考 CSV 解析式、吞吐非零），总计 110 cases 全绿；端到端 `ofdm_awgn` vs 理论曲线在目标 BER=1e-3 处 gap = **+0.015 dB**。
-- 详见 `docs/CONFORMANCE.md`。
+- 验证：端到端 `ofdm_awgn` vs 理论曲线在目标 BER=1e-3 处 gap = **+0.015 dB**；`phy_conformance --anchor` 端到端 PASS。
+- 边界：内置的是公开引用的**单点门限**，不是完整 38.141/36.141 BLER 曲线；详见 `docs/CONFORMANCE.md`。
 
 ### M7 Web 仪表盘 ✅（v1.0.0）
 - `phy/web/http_server.h` + `src/web/http_server.cpp`：零依赖 HTTP 服务器，WinSock/POSIX 条件编译，静态资源与 `/api/results`、`/api/result` JSON API；路径穿越防护已验证（400）。
@@ -126,7 +127,7 @@
 ### 1. 阻塞验收的
 | # | 问题 | 影响 |
 |---|---|---|
-| 1.1 | 无 38.141/36.141 RMC/FRC 一致性验证 | **M6 的核心验收指标尚未建立** |
+| 1.1 | ~~无 38.141/36.141 RMC/FRC 一致性验证~~ ✅ 部分解决 | 已内置公开引用的 FRC 单点门限与 `--anchor` 对比；完整 RMC/FRC BLER 曲线仍需授权数据 |
 | 1.2 | ~~PDCCH 用的是简化 REG 映射~~ ✅ 已解决（NR 交织 + LTE 精确 REG 均对齐） | PDCCH 链路 BLER 有效，但资源位置不对应真实基站 |
 
 ### 2. 明确影响"与真实设备一致性"的
@@ -179,6 +180,6 @@
 5. **测边界前先查有效范围**（PHICH 组数、N_SEQ 等）
 
 ### 测试策略
-- 112 个模块级单元测试（含 20+ 个 MATLAB 逐比特对照，参考数据已提交、离线可跑）
+- 119 个模块级单元测试（含 20+ 个 MATLAB 逐比特对照，参考数据已提交、离线可跑）
 - **回环测试只能证明自洽**，不能证明符合标准 —— 必须对照外部权威
 - 未通过的项降级为"诊断"并记入 `docs/KNOWN_ISSUES.md`，**不伪造通过**

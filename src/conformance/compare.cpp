@@ -122,4 +122,24 @@ CurveComparison compare_curves(const std::vector<CurvePoint>& sim, const std::ve
   return out;
 }
 
+AnchorComparison compare_anchor(const std::vector<CurvePoint>& sim, double ref_snr_db, double ref_bler,
+                                double tol_db) {
+  AnchorComparison out;
+  out.ref_snr_db = ref_snr_db;
+  out.ref_bler = clamp_bler(ref_bler);
+  out.sim_bler = bler_at_snr(sim, ref_snr_db);
+  out.ok = std::isfinite(out.sim_bler) && out.sim_bler <= out.ref_bler;
+
+  const double snr = snr_at_bler(sim, out.ref_bler);
+  if (std::isfinite(snr)) {
+    out.sim_snr_db = snr;
+    out.gap_db = snr - ref_snr_db;
+    out.note = std::fabs(out.gap_db) <= tol_db ? "BLER ceiling met; SNR gap within tolerance"
+                                               : "BLER ceiling met; SNR gap exceeds tolerance";
+  } else {
+    out.note = out.ok ? "BLER ceiling met; SNR gap not bracketed" : "BLER ceiling missed";
+  }
+  return out;
+}
+
 }  // namespace phy::conformance

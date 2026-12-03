@@ -21,7 +21,9 @@ struct PdschMimoConfig : LinkConfig {
   float sir_db = 90.f;        // >=90 disables the interference model
   float tx_power_db = 0.f;    // scalar power control applied to all TX ports
   std::string channel{"rayleigh"};  // "rayleigh" (i.i.d. per subcarrier) or "awgn" (identity H)
-  int dmrs_l0 = 2;            // DM-RS symbol index; reserved (ideal-CSI receiver)
+  std::string csi{"dmrs"};    // "dmrs" = estimate from multi-port DM-RS; "ideal" = true H
+  int dmrs_l0 = 2;            // DM-RS symbol index
+  int n_id = 0;               // DM-RS scrambling identity (N_ID)
   int ldpc_iter = 20;
 };
 

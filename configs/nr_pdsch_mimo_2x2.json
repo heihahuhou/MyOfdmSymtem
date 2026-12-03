@@ -31,6 +31,8 @@
     "pmi": -1,
     "amc": true,
     "channel": "rayleigh",
+    "csi": "dmrs",
+    "n_id": 0,
     "dmrs_l0": 2,
     "ldpc_iter": 20,
     "sir_db": 90,

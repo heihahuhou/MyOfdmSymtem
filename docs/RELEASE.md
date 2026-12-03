@@ -12,14 +12,14 @@
 - 同一里程碑内的**修复**升“修订”位（如 0.7.2 → 0.7.3）。
 - 每个正式版本对应一个 git tag，格式为 `vX.Y.Z`，便于回退与对照 CHANGELOG。
 
-**当前版本：1.0.0（M0–M9 主线完成）**，发布日 2026-12-03。版本字符串位置：
+**当前版本：1.1.0（M0–M9 + MIMO/CSI 升级）**，发布日 2026-12-03。版本字符串位置：
 
 | 位置 | 当前值 |
 |---|---|
-| `apps/phy_sim.cpp` 中 `kVersion` | `1.0.0 (M0-M9 complete)` |
-| `CHANGELOG.md` 顶部条目 | `[1.0.0] — 2026-12-03` |
-| `docs/STATUS.md` 标题 | `阶段盘点（v1.0.0）` |
-| `CMakeLists.txt` 中 `project(... VERSION ...)` | `1.0.0` |
+| `apps/phy_sim.cpp` 中 `kVersion` | `1.1.0 (M5/M6 upgrades: DM-RS CSI, Type I codebook, FRC anchors)` |
+| `CHANGELOG.md` 顶部条目 | `[1.1.0] — 2026-12-03` |
+| `docs/STATUS.md` 标题 | `阶段盘点（v1.1.0）` |
+| `CMakeLists.txt` 中 `project(... VERSION ...)` | `1.1.0` |
 
 ---
 
@@ -41,7 +41,7 @@
    ctest --test-dir build --output-on-failure
    ```
 
-   v1.0.0 已记录的基线是 **112 cases, 0 failed, 0 assertions failed**；以终端实际输出为准。
+   v1.1.0 已记录的基线是 **119 cases, 0 failed, 0 assertions failed**；以终端实际输出为准。
 
 5. **冒烟验证**：
 
@@ -65,13 +65,13 @@ git status --short                 # 应为空
 git fetch origin --tags --prune
 
 git add CHANGELOG.md docs/ apps/phy_sim.cpp CMakeLists.txt
-git commit -m "chore: release v1.0.0"
-git tag -a v1.0.0 -m "PHYSim v1.0.0 (M0-M9 complete)"
+git commit -m "chore: release v1.1.0"
+git tag -a v1.1.0 -m "PHYSim v1.1.0 (M0-M9 complete)"
 
 git push origin master
-git push origin v1.0.0
+git push origin v1.1.0
 # 或：git push --follow-tags origin master
-git ls-remote --tags origin v1.0.0
+git ls-remote --tags origin v1.1.0
 ```
 
 已推送的 tag 不要改写；修正应发布新修订版本。
@@ -82,9 +82,9 @@ git ls-remote --tags origin v1.0.0
 
 完整清单见 `docs/KNOWN_ISSUES.md`，发布说明必须如实列出：
 
-- **无 38.141 / 36.141 RMC/FRC 权威参考曲线**：M6 对比框架已建立，内置基线是解析 AWGN QPSK。
-- **M5 码本为 DFT 基线**：不是完整 38.214 Type I 双极化码本。
-- **MIMO 接收端使用理想 CSI**：多端口 DM-RS 信道估计未实现。
+- **FRC 参考仅为单点门限**：已内置 TS 38.101-4 / TS 36.101 两条公开引用的 70% 吞吐门限，完整 38.141/36.141 BLER 曲线仍需授权数据。
+- **Type I 码本范围**：单面板 codebookMode 1（1/2/4/8 端口、1–4 层），不含多面板/Type II。
+- **DM-RS CSI 范围**：单符号 type 1、四抽头频率相关信道模型；`--csi ideal` 可作对照。
 - **Web 仪表盘无鉴权**：仅本地/可信网络使用，无 TLS。
 - **AI-PHY 无 ONNX/CNN 后端**：当前只有纯 C++ MLP 和合成数据任务。
 
@@ -100,5 +100,5 @@ git ls-remote --tags origin v1.0.0
 - 容器镜像不是发布主路径；可按仓库根目录 `Dockerfile` 本地构建（构建阶段会跑 CTest）：
 
   ```bash
-  docker build -t physim:1.0.0 .
+  docker build -t physim:1.1.0 .
   ```

@@ -1,6 +1,6 @@
 # PHYSim 用户手册
 
-面向第一次使用 PHYSim 的读者。PHYSim 是一个零外部依赖的 C++20 物理层链路级仿真平台，覆盖 3GPP LTE（Rel-8/10）与 NR（Rel-15/16）的主要物理信道、编码族、MIMO 与链路自适应。当前版本 **1.0.0（M0–M9 主线完成）**。
+面向第一次使用 PHYSim 的读者。PHYSim 是一个零外部依赖的 C++20 物理层链路级仿真平台，覆盖 3GPP LTE（Rel-8/10）与 NR（Rel-15/16）的主要物理信道、编码族、MIMO 与链路自适应。当前版本 **1.1.0（M0–M9 主线完成 + MIMO/CSI 升级）**。
 
 > 功能边界与技术债见 `docs/STATUS.md`、`docs/KNOWN_ISSUES.md`；API 见 `docs/API.md`；发布流程见 `docs/RELEASE.md`。
 
@@ -25,7 +25,7 @@
 
 ```powershell
 .\build.ps1 -All        # 构建 phy_sim + phy_conformance + phy_web + phy_tests
-.\bin\phy_tests.exe     # 运行单元测试（v1.0.0 基线 112 项，新增测试以实际输出为准）
+.\bin\phy_tests.exe     # 运行单元测试（v1.1.0 基线 119 项，新增测试以实际输出为准）
 
 .\build.ps1             # 只构建 phy_sim
 .\build.ps1 -Tests      # 只构建 phy_tests
@@ -62,9 +62,9 @@ cmake -S . -B build -DPHY_NATIVE_ARCH=OFF   # 关闭 -march=native（容器/跨�
 ### 2.3 Docker（可选）
 
 ```bash
-docker build -t physim:1.0.0 .
-docker run --rm physim:1.0.0 --help
-docker run --rm -v "$PWD/results:/work/results" physim:1.0.0 \
+docker build -t physim:1.1.0 .
+docker run --rm physim:1.1.0 --help
+docker run --rm -v "$PWD/results:/work/results" physim:1.1.0 \
   --config /opt/physim/configs/nr_cpofdm_awgn_16qam.json --out /work/results
 ```
 
@@ -134,9 +134,11 @@ MIMO 相关参数：
 | `--amc` | `1`/`0`：是否按有效 SINR 反馈的 CQI 自适应 MCS |
 | `--sir-db` | 干扰强度；`≥ 90` 视为关闭干扰模型 |
 | `--tx-power-db` | 所有发射端口的标量功率控制 |
-| `--channel` | `rayleigh`（逐子载波 i.i.d.）或 `awgn`（单位 H） |
+| `--channel` | `rayleigh`（四抽头频率相关衰落）或 `awgn`（单位 H） |
+| `--csi` | `dmrs`（默认，多端口 DM-RS 非理想估计）或 `ideal`（理想 CSI 对照） |
+| `--n-id` | DM-RS 加扰身份 N_ID，默认 0 |
 
-**边界**：M5 使用 DFT 基线码本（不是 38.214 Type I 全表），接收端使用理想 CSI（多端口 DM-RS 估计尚未实现），详见 `docs/KNOWN_ISSUES.md` 6.6 节。
+**边界**：默认码本为 38.214 Type I 单面板双极化（1/2/4/8 端口、1–4 层），DFT 基线保留作对照；DM-RS 限单符号 type 1 与四抽头信道模型，详见 `docs/KNOWN_ISSUES.md` 6.6 节。
 
 ### 3.3 公共参数
 
@@ -224,7 +226,17 @@ MIMO 相关参数：
 .\bin\phy_conformance.exe --sim results\nr_pdsch_coded_awgn_16qam.json --ref tools\data\conformance\awgn_qpsk_theory.csv --target 0.1 --tol 0.3 --out results\compare.json
 ```
 
-参考曲线格式为 `snr_db,bler`（注释与表头会被忽略）。当前内置的是解析 AWGN QPSK 基线，不是 38.141/36.141 RMC/FRC 权威曲线；外部参考 CSV 可直接接入，详见 `docs/CONFORMANCE.md`。
+参考曲线格式为 `snr_db,bler`（注释与表头会被忽略）。当前内置的是解析 AWGN QPSK 基线；外部完整 RMC/FRC 曲线 CSV 可直接接入。
+
+对于 3GPP 性能表中的**单点门限**，使用 `--anchor` 模式（70% 吞吐按 BLER≤0.30 比较）：
+
+```powershell
+.\bin\phy_conformance.exe --sim results\my_frc.json `
+  --ref tools\data\conformance\nr_fr1_pdsch_frc_anchors.csv `
+  --anchor --tol 0.3 --out results\frc_anchor.json
+```
+
+仓库自带的 NR/LTE FRC 门限 CSV 带公开来源与免责声明；正式一致性仍以授权的 ETSI/3GPP 原文为准。详见 `docs/CONFORMANCE.md`。
 
 ---
 

@@ -30,6 +30,7 @@
 #include "phy/mimo/amc.h"
 #include "phy/mimo/codebook.h"
 #include "phy/mimo/csi.h"
+#include "phy/mimo/dmrs_est.h"
 #include "phy/mimo/interference.h"
 #include "phy/mimo/layer_mapping.h"
 #include "phy/mimo/matrix.h"
@@ -2882,9 +2883,60 @@ TEST(mimo_codebook_is_orthonormal) {
         }
     }
   }
-  CHECK(mimo::codebook_size(2, 1) == 2);
-  CHECK(mimo::codebook_size(2, 2) == 1);
-  CHECK(mimo::codebook_size(8, 4) == 70);
+  // 38.214 Type I single-panel (codebookMode 1) PMI counts.
+  CHECK(mimo::codebook_size(2, 1) == 4);
+  CHECK(mimo::codebook_size(2, 2) == 2);
+  CHECK(mimo::codebook_size(8, 4) == 96);  // 4x1 panel: 16 * 3 * 2
+  CHECK(mimo::typei_codebook_size(8, 2, mimo::TypeIPanelLayout::kTwoByTwo) == 512);
+
+}
+
+TEST(typei_two_port_codebook_matches_table) {
+  const float s = 1.f / std::sqrt(2.f);
+  const cf expected_r1[4][2] = {{cf(s, 0.f), cf(s, 0.f)}, {cf(s, 0.f), cf(0.f, s)},
+                               {cf(s, 0.f), cf(-s, 0.f)}, {cf(s, 0.f), cf(0.f, -s)}};
+  for (int pmi = 0; pmi < 4; ++pmi) {
+    const mimo::CMatrix w = mimo::typei_codebook_matrix(2, 1, pmi);
+    for (int p = 0; p < 2; ++p)
+      CHECK_NEAR(std::abs(w.at(p, 0) - expected_r1[pmi][p]), 0.0, 1e-6);
+  }
+  const mimo::CMatrix w0 = mimo::typei_codebook_matrix(2, 2, 0);
+  CHECK_NEAR(w0.at(1, 1).real(), -s, 1e-6);
+  const mimo::CMatrix w1 = mimo::typei_codebook_matrix(2, 2, 1);
+  CHECK_NEAR(w1.at(1, 1).imag(), -s, 1e-6);
+}
+
+TEST(typei_eight_port_panels_are_orthonormal) {
+  for (auto layout : {mimo::TypeIPanelLayout::kFourByOne, mimo::TypeIPanelLayout::kTwoByTwo}) {
+    for (int layers = 1; layers <= 4; ++layers) {
+      const int n = mimo::typei_codebook_size(8, layers, layout);
+      for (int pmi = 0; pmi < n; pmi += std::max(1, n / 32)) {
+        const mimo::CMatrix w = mimo::typei_codebook_matrix(8, layers, pmi, layout);
+        const mimo::CMatrix g = mimo::multiply(mimo::conj_transpose(w), w);
+        for (int i = 0; i < layers; ++i)
+          for (int j = 0; j < layers; ++j) {
+            CHECK_NEAR(g.at(i, j).real(), i == j ? 1.0 : 0.0, 1e-5);
+            CHECK_NEAR(g.at(i, j).imag(), 0.0, 1e-5);
+          }
+      }
+    }
+  }
+}
+
+TEST(typei_pmi_decoding_is_roundtrip) {
+  for (auto layout : {mimo::TypeIPanelLayout::kFourByOne, mimo::TypeIPanelLayout::kTwoByTwo}) {
+    for (int layers = 1; layers <= 4; ++layers) {
+      const int n = mimo::typei_codebook_size(8, layers, layout);
+      for (int pmi : {0, n / 3, n / 2, n - 1}) {
+        const mimo::TypeIIndices idx = mimo::typei_decode_pmi(8, layers, pmi, layout);
+        CHECK(idx.i1_1 >= 0);
+        CHECK(idx.i1_3 >= 0);
+        CHECK(idx.i2 >= 0);
+        const mimo::CMatrix w = mimo::typei_codebook_matrix(8, layers, pmi, layout);
+        CHECK(w.rows == 8 && w.cols == layers);
+      }
+    }
+  }
 }
 
 TEST(mimo_precode_preserves_total_power) {
@@ -2924,6 +2976,85 @@ TEST(mimo_interference_is_reproducible) {
     power += std::norm(a[0][i]);
   }
   CHECK(power > 8.f);  // ~16 samples * 0.1 variance around unit signal
+}
+
+TEST(mimo_dmrs_multi_port_noiseless_estimation) {
+  constexpr int n_rx = 2, n_sc = 48, n_fft = 64;
+  for (int n_tx : {2, 4, 8}) {
+    mimo::MultiPortDmrsConfig cfg{n_tx, 11, 0, 2};
+    const std::vector<cvec> refs = mimo::pdsch_dmrs_multi_port(cfg, 0, n_sc);
+    CHECK(refs.size() == static_cast<std::size_t>(n_tx));
+    CHECK(refs[0].size() == static_cast<std::size_t>(n_sc));
+
+    mimo::CMatrix h0(n_rx, n_tx);
+    for (int r = 0; r < n_rx; ++r)
+      for (int p = 0; p < n_tx; ++p)
+        h0.at(r, p) = cf(0.1f * (r + 1) + 0.03f * p, 0.05f * (p + 1) - 0.02f * r);
+    std::vector<mimo::CMatrix> hk(static_cast<std::size_t>(n_sc), h0);
+    rnd::Rng rng(42);
+    const std::vector<cvec> pilots = mimo::observe_dmrs(hk, refs, n_rx, 1.f, 0.f, rng);
+    const std::vector<mimo::CMatrix> est =
+        mimo::estimate_channel_from_dmrs(pilots, refs, n_rx, 1.f, n_sc, n_fft);
+    CHECK_NEAR(double(mimo::dmrs_estimation_mse(est, hk, 1.f)), 0.0, 1e-8);
+    for (int r = 0; r < n_rx; ++r)
+      for (int p = 0; p < n_tx; ++p) {
+        CHECK_NEAR(est[static_cast<std::size_t>(n_sc / 2)].at(r, p).real(), h0.at(r, p).real(), 1e-5);
+        CHECK_NEAR(est[static_cast<std::size_t>(n_sc / 2)].at(r, p).imag(), h0.at(r, p).imag(), 1e-5);
+      }
+  }
+}
+
+TEST(mimo_dmrs_noise_increases_estimation_mse) {
+  constexpr int n_tx = 4, n_rx = 2, n_sc = 48, n_fft = 64;
+  mimo::MultiPortDmrsConfig cfg{n_tx, 7, 0, 2};
+  const std::vector<cvec> refs = mimo::pdsch_dmrs_multi_port(cfg, 0, n_sc);
+  mimo::CMatrix h0(n_rx, n_tx);
+  for (int r = 0; r < n_rx; ++r)
+    for (int p = 0; p < n_tx; ++p) h0.at(r, p) = cf(0.2f * (p + 1), -0.1f * (r + 1));
+  const std::vector<mimo::CMatrix> hk(static_cast<std::size_t>(n_sc), h0);
+
+  auto measure = [&](float noise) {
+    rnd::Rng rng(77);
+    const std::vector<cvec> pilots = mimo::observe_dmrs(hk, refs, n_rx, 1.f, noise, rng);
+    const std::vector<mimo::CMatrix> est =
+        mimo::estimate_channel_from_dmrs(pilots, refs, n_rx, 1.f, n_sc, n_fft);
+    return mimo::dmrs_estimation_mse(est, hk, 1.f);
+  };
+  const float low = measure(0.001f);
+  const float high = measure(0.1f);
+  CHECK(low >= 0.f);
+  CHECK(high > low * 5.f);
+}
+
+TEST(pdsch_mimo_dmrs_vs_ideal_csi) {
+  phy::sim::PdschMimoConfig cfg;
+  cfg.name = "mimo_csi_compare";
+  cfg.ofdm.mu = 1;
+  cfg.ofdm.n_rb = 4;
+  cfg.ofdm.n_fft = 64;
+  cfg.ofdm.n_sym = 14;
+  cfg.n_tx = 2;
+  cfg.n_rx = 2;
+  cfg.n_layers = 2;
+  cfg.pmi = 0;
+  cfg.qam = nr::Qam::kQPSK;
+  cfg.code_rate = 0.5;
+  cfg.snr_start_db = 20.f;
+  cfg.snr_stop_db = 20.f;
+  cfg.min_slots = 16;
+  cfg.seed = 314;
+  cfg.ldpc_iter = 12;
+  cfg.n_threads = 1;
+
+  cfg.csi = "ideal";
+  const phy::sim::SweepResult ideal = phy::sim::run_pdsch_mimo_sweep(cfg, false);
+  CHECK_NEAR(ideal.metrics.at("dmrs_mse"), 0.0, 1e-12);
+  cfg.csi = "dmrs";
+  const phy::sim::SweepResult dmrs = phy::sim::run_pdsch_mimo_sweep(cfg, false);
+  CHECK_NEAR(dmrs.metrics.at("dmrs_csi"), 1.0, 1e-12);
+  CHECK(dmrs.metrics.at("dmrs_mse") > 0.0);
+  CHECK(dmrs.metrics.at("dmrs_mse") < 0.05);
+  CHECK(dmrs.points[0].ber_sim < 0.5);
 }
 
 TEST(pdsch_mimo_awgn_clean_and_thread_independent) {
@@ -3018,6 +3149,35 @@ TEST(conformance_awgn_theory_reference_matches_qfunc) {
     const double expected = std::max(1e-15, math::qam_ber_awgn_theory(2, p.snr_db));
     CHECK_NEAR(p.bler, expected, 1e-9);
   }
+}
+
+TEST(conformance_frc_anchor_files_and_anchor_comparison) {
+  struct Case {
+    const char* path;
+    double snr;
+  };
+  const Case cases[] = {{"tools/data/conformance/nr_fr1_pdsch_frc_anchors.csv", 0.2},
+                        {"tools/data/conformance/lte_pdsch_frc_anchors.csv", 14.3}};
+  for (const auto& c : cases) {
+    std::vector<conformance::CurvePoint> ref;
+    std::string err;
+    CHECK(conformance::load_curve_csv(c.path, ref, err));
+    CHECK(ref.size() == 1);
+    CHECK_NEAR(ref[0].snr_db, c.snr, 1e-9);
+    CHECK_NEAR(ref[0].bler, 0.30, 1e-9);
+  }
+
+  std::vector<conformance::CurvePoint> sim;
+  sim.push_back({0.0, 0.8});
+  sim.push_back({0.2, 0.2});
+  const auto pass = conformance::compare_anchor(sim, 0.2, 0.30, 0.3);
+  CHECK(pass.ok);
+  CHECK_NEAR(pass.sim_bler, 0.2, 1e-9);
+  CHECK(!std::isnan(pass.gap_db));
+
+  sim[1].bler = 0.5;
+  const auto fail = conformance::compare_anchor(sim, 0.2, 0.30, 0.3);
+  CHECK(!fail.ok);
 }
 
 TEST(sim_reports_nonzero_throughput) {

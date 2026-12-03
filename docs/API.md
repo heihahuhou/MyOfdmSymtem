@@ -1,6 +1,6 @@
 # PHYSim API 参考
 
-本文列出当前源码中**实际存在**的公开接口（截至 v1.0.0 / M0–M9）。所有接口位于 `include/phy/` 下，按命名空间分模块；以下签名摘自头文件，未列出的辅助函数、表数据请直接查阅对应头文件。
+本文列出当前源码中**实际存在**的公开接口（截至 v1.1.0 / M0–M9 + MIMO/CSI 升级）。所有接口位于 `include/phy/` 下，按命名空间分模块；以下签名摘自头文件，未列出的辅助函数、表数据请直接查阅对应头文件。
 
 公共类型定义于 `phy/common/types.h`：
 
@@ -364,10 +364,31 @@ inline float norm_fro_sq(const CMatrix& a);
 inline bool inverse(const CMatrix& a, CMatrix& out);   // Gauss-Jordan 部分主元
 inline cf determinant(const CMatrix& a);
 
-// phy/mimo/codebook.h —— 基线 DFT 码本（非 38.214 Type I 全表）
-int codebook_size(int n_tx, int layers);
-std::vector<int> codebook_columns(int n_tx, int layers, int pmi);
-CMatrix codebook_matrix(int n_tx, int layers, int pmi);
+// phy/mimo/codebook.h —— 38.214 Type I 单面板双极化（codebookMode 1）
+enum class TypeIPanelLayout { kAuto, kFourByOne, kTwoByTwo };
+struct TypeIPanelInfo { int n1, n2, o1, o2; };
+struct TypeIIndices { int i1_1, i1_2, i1_3, i2; };
+TypeIPanelInfo typei_panel_info(int n_tx, TypeIPanelLayout layout = TypeIPanelLayout::kAuto);
+int typei_codebook_size(int n_tx, int layers, TypeIPanelLayout layout = TypeIPanelLayout::kAuto);
+TypeIIndices typei_decode_pmi(int n_tx, int layers, int pmi, TypeIPanelLayout layout = TypeIPanelLayout::kAuto);
+CMatrix typei_codebook_matrix(int n_tx, int layers, int pmi,
+                              TypeIPanelLayout layout = TypeIPanelLayout::kAuto);
+int dft_codebook_size(int n_tx, int layers);              // 保留的基线对照
+std::vector<int> dft_codebook_columns(int n_tx, int layers, int pmi);
+CMatrix dft_codebook_matrix(int n_tx, int layers, int pmi);
+inline int codebook_size(int n_tx, int layers);           // 默认 Type I
+inline CMatrix codebook_matrix(int n_tx, int layers, int pmi);
+
+// phy/mimo/dmrs_est.h —— 多端口 DM-RS 非理想信道估计
+struct MultiPortDmrsConfig { int n_tx, n_id, n_scid, l0; };
+std::vector<cvec> pdsch_dmrs_multi_port(const MultiPortDmrsConfig& cfg, int slot, int n_sc);
+std::vector<cvec> observe_dmrs(const std::vector<CMatrix>& Hk, const std::vector<cvec>& refs,
+                               int n_rx, float tx_gain, float noise_var, rnd::Rng& rng);
+std::vector<CMatrix> estimate_channel_from_dmrs(const std::vector<cvec>& rx_pilots,
+                                                const std::vector<cvec>& refs, int n_rx,
+                                                float tx_gain, int n_sc, int n_fft);
+float dmrs_estimation_mse(const std::vector<CMatrix>& estimated,
+                          const std::vector<CMatrix>& true_h, float tx_gain);
 
 // phy/mimo/layer_mapping.h
 void precode_symbol(const cvec& layers, const CMatrix& W, cvec& ports);
@@ -488,17 +509,21 @@ inline std::uint64_t slot_seed(std::uint64_t base, std::uint64_t snr_idx, std::u
 
 ## 8. `phy::conformance`（M6，部分接口已存在）
 
-`phy/conformance/compare.h` 已提供曲线比较工具，但 38.141/36.141 RMC/FRC 一致性基准尚未建立（见 `docs/KNOWN_ISSUES.md` 6.5）：
+`phy/conformance/compare.h` 提供完整曲线对比和单点门限（anchor）对比。内置两条公开引用的 FRC 门限 CSV；完整 38.141/36.141 BLER 曲线仍需授权数据（见 `docs/CONFORMANCE.md`）：
 
 ```cpp
 struct CurvePoint { double snr_db, bler; };
 struct CurveComparison { double ref_snr_db, sim_snr_db, gap_db, max_bler_delta; bool ok; std::string note; };
+struct AnchorComparison { double ref_snr_db, ref_bler, sim_bler, sim_snr_db, gap_db;
+                          bool ok; std::string note; };
 bool load_curve_csv(const std::string& path, std::vector<CurvePoint>& out, std::string& err);
 bool save_curve_csv(const std::string& path, const std::vector<CurvePoint>& curve);
 double bler_at_snr(const std::vector<CurvePoint>& curve, double snr_db);
 double snr_at_bler(const std::vector<CurvePoint>& curve, double target_bler);
 CurveComparison compare_curves(const std::vector<CurvePoint>& sim, const std::vector<CurvePoint>& ref,
                                double target_bler, double tol_db);
+AnchorComparison compare_anchor(const std::vector<CurvePoint>& sim, double ref_snr_db,
+                                double ref_bler, double tol_db);
 ```
 
 ---

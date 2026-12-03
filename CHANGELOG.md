@@ -2,6 +2,29 @@
 
 所有对用户可见的变更都记录在此。版本号遵循 `主.次.修订`：里程碑完成升"次"位，同一里程碑内的修复升"修订"位。每个版本对应一个 git tag，便于回退。
 
+## [1.1.0] — 2026-12-03（M5/M6 升级：多端口 DM-RS CSI、38.214 Type I 码本、FRC 门限 ✅）
+
+### 新增
+- **多端口 DM-RS 非理想 CSI**：`phy/mimo/dmrs_est.h`，1/2/4/8 端口 Type 1 单符号 DM-RS 导频、CDM/OCC 分离、参数化四抽头 LS 信道估计；`pdsch_mimo` 默认走 DM-RS 估计，`--csi ideal` 保留理想 CSI 对照，报告新增 `dmrs_mse`。
+- **38.214 Type I 单面板双极化码本**：支持 1/2/4/8 端口、1–4 层、i1/i2 PMI 解码与 4x1/2x2 面板；默认 CSI/预编码切换到 Type I，原 DFT 码本保留为 `dft_*`。
+- **FRC 单点门限**：`phy_conformance --anchor` 与两份带来源标注的 CSV（TS 38.101-4 Table 5.2.2.1.1-3、TS 36.101 Table 8.2.1.4.2-2）；明确区分“权威单点门限”和“完整曲线”。
+- `configs/nr_pdsch_mimo_2x2.json` 增加 `csi`/`n_id`，并新增 `nr_pdsch_mimo_2x2_ideal_csi.json` 对照配置。
+
+### 修复
+- MIMO Rayleigh 信道从逐子载波独立改为四抽头频率相关模型，使 DM-RS 的 RB/抽头估计假设成立。
+- 8 端口 DM-RS 的组内 OCC 索引映射修正，消除端口 4/5 与 0/1 的串扰。
+- 2 端口 Type I rank-1/rank-2 码字按协议表修正；码本列范数统一为 1，与 `precode_symbol` 的 1/sqrt(layers) 约定一致。
+- 新增 CSV 去除 UTF-8 BOM，避免参考曲线解析器把首行注释当数据。
+
+### 验证
+- **119 cases, 0 failed, 0 assertions failed**（新增 7 项：DM-RS 无噪/噪声/链路对照、Type I 2 端口码字/8 端口面板正交/PMI 解码、FRC anchor 文件与比较）。
+- 4T4R/8T8R Type I PMI 自动搜索链路冒烟通过；20 dB 2×2 DM-RS CSI 的 MSE≈0.0016。
+- `phy_conformance --anchor` 端到端 PASS，输出 JSON 摘要。
+
+### 边界
+- FRC 参考文件是公开可核验的**单点性能门限**，不是完整 RMC/FRC BLER 曲线；正式一致仍须以授权的 38.141/36.141/38.101-4/36.101 原文为准。
+- DM-RS 估计限定 type 1 单符号、1/2/4/8 端口；Type I 码本限定单面板 codebookMode 1、1–4 层。
+
 ## [1.0.0] — 2026-12-03（M6–M9 完成：一致性基准、Web、AI-PHY、发布 ✅）
 
 ### 新增
