@@ -3,6 +3,7 @@
 #pragma once
 
 #include <cstdint>
+#include <map>
 #include <string>
 #include <vector>
 
@@ -27,6 +28,8 @@ struct SweepResult {
   std::vector<SweepPoint> points;
   double elapsed_s = 0.0;
   double throughput_mbps = 0.0;
+  // Optional machine-readable extras (e.g. M5 rank/PMI/CQI, M6 conformance margins).
+  std::map<std::string, double> metrics;
 };
 
 bool write_csv(const std::string& path, const SweepResult& r);

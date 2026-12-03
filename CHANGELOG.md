@@ -2,6 +2,20 @@
 
 所有对用户可见的变更都记录在此。版本号遵循 `主.次.修订`：里程碑完成升"次"位，同一里程碑内的修复升"修订"位。每个版本对应一个 git tag，便于回退。
 
+## [0.8.0] — 2026-12-03（M5：MIMO + 链路自适应 ✅）
+
+### 新增
+- `include/phy/mimo/` + `src/mimo/`：复数矩阵原语、DFT 基线码本、层映射/预编码、容量驱动的 PMI/RI/CQI、CQI→MCS AMC、快照干扰模型。
+- `phy_sim --sim pdsch_mimo`：2×2 LDPC 编码空间复用链路（Rayleigh/AWGN、ZF 接收、逐层有效噪声 LLR），支持 `--n-tx/--n-rx/--layers/--pmi/--amc/--sir-db/--tx-power-db` 与 `configs/nr_pdsch_mimo_2x2.json`。
+- `SweepResult::metrics`：机器可读的 MCS/CQI/PMI/RI 等扩展字段，已写入 JSON 报告。
+
+### 验证
+- 新增 7 个 M5 测试（矩阵求逆、码本正交、功率守恒、CSI/AMC 单调性、干扰可复现、AWGN 干净链路与线程无关、AMC 随 SNR 升阶）。
+- **107 cases, 0 failed, 0 assertions failed**。
+
+### 边界
+- 当前码本为 DFT 基线，不是完整 38.214 Type I 双极化表；MIMO 接收端使用理想 CSI（多端口 DM-RS 估计待补），已记入 `docs/KNOWN_ISSUES.md`。
+
 ## [0.7.3] — 2026-11-24（M4 收尾：PDCCH REG 映射完全对齐 ✅）
 
 ### 新增

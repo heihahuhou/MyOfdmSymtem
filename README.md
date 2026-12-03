@@ -7,14 +7,15 @@
 - AI-PHY 框架（神经信道估计等，ONNX 推理 + PyTorch 离线训练）。
 - CPU 多核 `std::thread` 并行 + AVX2 向量化，零外部依赖即可构建。
 
-## 当前状态：M0–M4 主线完成（v0.7.2）
+## 当前状态：M0–M5 主线完成（v0.8.0）
 
 - **M0** 工程骨架：CP-OFDM、QAM、Gold 序列、FFT、AWGN 链路、CSV/JSON/HTML 报告。
 - **M1** DM-RS + 信道估计 + TDL 信道（EPA/EVA/ETU/TDL-A）。
 - **M2** 信道编码族：CRC、LDPC（编/译/速率匹配）、Polar、Turbo、卷积码/Viterbi、码块分段。
 - **M3** NR 物理信道：PDSCH（BLER + HARQ）、PUSCH（DFT-s-OFDM）、PDCCH、PUCCH format 2、PBCH/SSB、PRACH。
 - **M4** LTE 全信道：帧结构/CP-OFDM、SC-FDMA、CRS、PDSCH/PUSCH/PDCCH/PCFICH/PBCH/PHICH/PUCCH1/PRACH。
-- **100 个单元测试全绿**，信道编码逐比特对齐 MATLAB 参考数据（数据已提交，测试离线可跑，无需安装 MATLAB）。
+- **M5** MIMO + 链路自适应：层映射/预编码、DFT 码本、2×2 编码链路、ZF 接收、CQI→MCS AMC、干扰与功率控制。
+- **107 个单元测试全绿**，信道编码逐比特对齐 MATLAB 参考数据（数据已提交，测试离线可跑，无需安装 MATLAB）。
 
 > 收尾项与技术债见 `docs/STATUS.md` 与 `docs/KNOWN_ISSUES.md`。
 
@@ -42,6 +43,9 @@ Windows 快速路径：MSYS2 UCRT64 的 `g++`（≥ 13，本机 14.2.0）。跨�
 
 # 多线程：--threads 4（0 = 使用全部核心），结果与线程数无关
 .\bin\phy_sim.exe --sim pdsch_tdl --snr 0:6:1 --threads 4 --out results
+
+# M5: 2x2 MIMO + AMC（Rayleigh 块衰落，CQI 驱动的 MCS）
+.\bin\phy_sim.exe --sim pdsch_mimo --config configs\nr_pdsch_mimo_2x2.json --out results
 ```
 
 ### CMake（可选，多平台）

@@ -22,6 +22,12 @@
 #include "phy/coding/turbo.h"
 #include "phy/dsp/fft.h"
 #include "phy/est/channel_estimation.h"
+#include "phy/mimo/amc.h"
+#include "phy/mimo/codebook.h"
+#include "phy/mimo/csi.h"
+#include "phy/mimo/interference.h"
+#include "phy/mimo/layer_mapping.h"
+#include "phy/mimo/matrix.h"
 #include "phy/nr/dmrs.h"
 #include "phy/nr/modulation.h"
 #include "phy/nr/ofdm.h"
@@ -41,6 +47,7 @@
 #include "phy/sim/link_ofdm_awgn.h"
 #include "phy/sim/link_pbch.h"
 #include "phy/sim/link_pdsch.h"
+#include "phy/sim/link_pdsch_mimo.h"
 
 namespace {
 
@@ -2838,6 +2845,148 @@ TEST(lte_pbch_end_to_end_awgn_curve) {
     CHECK(r.points[i].ber_sim <= r.points[i - 1].ber_sim + 1e-9);
   // At the highest SNR point the BLER must be low (tail-biting conv code, huge redundancy).
   CHECK(r.points.back().ber_sim < 0.5);
+}
+
+TEST(mimo_matrix_inverse_identity) {
+  rnd::Rng rng(1234);
+  mimo::CMatrix a(3, 3);
+  for (int i = 0; i < 3; ++i) {
+    for (int j = 0; j < 3; ++j) a.at(i, j) = rng.cgauss() / std::sqrt(2.f);
+    a.at(i, i) += cf(2.f, 0.f);
+  }
+  mimo::CMatrix inv;
+  CHECK(mimo::inverse(a, inv));
+  const mimo::CMatrix p = mimo::multiply(a, inv);
+  for (int i = 0; i < 3; ++i)
+    for (int j = 0; j < 3; ++j) {
+      CHECK_NEAR(p.at(i, j).real(), i == j ? 1.0 : 0.0, 1e-4);
+      CHECK_NEAR(p.at(i, j).imag(), 0.0, 1e-4);
+    }
+}
+
+TEST(mimo_codebook_is_orthonormal) {
+  for (int layers = 1; layers <= 4; ++layers) {
+    const int n = mimo::codebook_size(4, layers);
+    for (int pmi = 0; pmi < n; ++pmi) {
+      const mimo::CMatrix w = mimo::codebook_matrix(4, layers, pmi);
+      const mimo::CMatrix g = mimo::multiply(mimo::conj_transpose(w), w);
+      for (int i = 0; i < layers; ++i)
+        for (int j = 0; j < layers; ++j) {
+          CHECK_NEAR(g.at(i, j).real(), i == j ? 1.0 : 0.0, 1e-5);
+          CHECK_NEAR(g.at(i, j).imag(), 0.0, 1e-5);
+        }
+    }
+  }
+  CHECK(mimo::codebook_size(2, 1) == 2);
+  CHECK(mimo::codebook_size(2, 2) == 1);
+  CHECK(mimo::codebook_size(8, 4) == 70);
+}
+
+TEST(mimo_precode_preserves_total_power) {
+  const mimo::CMatrix w = mimo::codebook_matrix(4, 2, 1);
+  const cvec layers{cf(1.f, 0.f), cf(0.f, 1.f)};
+  const cvec ports = mimo::precode_symbol(layers, w);
+  CHECK(ports.size() == 4);
+  float power = 0.f;
+  for (const auto& v : ports) power += std::norm(v);
+  CHECK_NEAR(power, 1.0, 1e-5);
+}
+
+TEST(mimo_csi_identity_rank2_and_amc_monotonic) {
+  const mimo::CsiReport cs = mimo::select_csi(mimo::identity(2), 2, 0.1f, 2);
+  CHECK(cs.ri == 2);
+  CHECK(cs.pmi >= 0);
+  CHECK(cs.capacity_bps_hz > 5.f);
+  CHECK(cs.cqi >= 1 && cs.cqi <= 15);
+  double prev = -1.0;
+  for (int cqi = 1; cqi <= 15; ++cqi) {
+    const double se = mimo::spectral_efficiency(mimo::mcs_from_cqi(cqi));
+    CHECK(se > prev);
+    prev = se;
+  }
+  CHECK(mimo::cqi_from_sinr_db(-20.f) == 1);
+  CHECK(mimo::cqi_from_sinr_db(40.f) == 15);
+}
+
+TEST(mimo_interference_is_reproducible) {
+  rnd::Rng r1(7), r2(7);
+  std::vector<cvec> a(1, cvec(16, cf(1.f, 0.f))), b(1, cvec(16, cf(1.f, 0.f)));
+  mimo::add_mimo_interference(a, 1.f, 10.f, r1);
+  mimo::add_mimo_interference(b, 1.f, 10.f, r2);
+  float power = 0.f;
+  for (std::size_t i = 0; i < a[0].size(); ++i) {
+    CHECK(a[0][i] == b[0][i]);
+    power += std::norm(a[0][i]);
+  }
+  CHECK(power > 8.f);  // ~16 samples * 0.1 variance around unit signal
+}
+
+TEST(pdsch_mimo_awgn_clean_and_thread_independent) {
+  phy::sim::PdschMimoConfig cfg;
+  cfg.name = "mimo_test";
+  cfg.ofdm.mu = 1;
+  cfg.ofdm.n_rb = 2;
+  cfg.ofdm.n_fft = 64;
+  cfg.ofdm.n_sym = 14;
+  cfg.n_tx = 2;
+  cfg.n_rx = 2;
+  cfg.n_layers = 2;
+  cfg.pmi = 0;
+  cfg.channel = "awgn";
+  cfg.qam = nr::Qam::kQPSK;
+  cfg.code_rate = 0.5;
+  cfg.snr_start_db = 30.f;
+  cfg.snr_stop_db = 30.f;
+  cfg.snr_step_db = 1.f;
+  cfg.min_slots = 16;
+  cfg.seed = 99;
+  cfg.n_threads = 1;
+  cfg.ldpc_iter = 12;
+
+  const phy::sim::SweepResult seq = phy::sim::run_pdsch_mimo_sweep(cfg, false);
+  CHECK(seq.points.size() == 1);
+  CHECK(seq.points[0].ber_sim == 0.0);
+  CHECK(seq.metrics.at("layers") == 2.0);
+
+  cfg.n_threads = 4;
+  cfg.snr_start_db = 3.f;
+  cfg.snr_stop_db = 3.f;
+  cfg.min_slots = 16;
+  const phy::sim::SweepResult par4 = phy::sim::run_pdsch_mimo_sweep(cfg, false);
+  cfg.n_threads = 1;
+  const phy::sim::SweepResult par1 = phy::sim::run_pdsch_mimo_sweep(cfg, false);
+  CHECK(par1.points.size() == 1);
+  CHECK(par1.points[0].ber_sim == par4.points[0].ber_sim);
+  CHECK(par1.points[0].errors == par4.points[0].errors);
+}
+
+TEST(pdsch_mimo_amc_selects_higher_mcs_with_snr) {
+  phy::sim::PdschMimoConfig cfg;
+  cfg.name = "mimo_amc_test";
+  cfg.ofdm.mu = 1;
+  cfg.ofdm.n_rb = 4;
+  cfg.ofdm.n_fft = 64;
+  cfg.ofdm.n_sym = 14;
+  cfg.n_tx = 2;
+  cfg.n_rx = 2;
+  cfg.n_layers = 2;
+  cfg.amc = true;
+  cfg.channel = "rayleigh";
+  cfg.snr_step_db = 1.f;
+  cfg.min_slots = 16;
+  cfg.seed = 123;
+  cfg.ldpc_iter = 12;
+  cfg.n_threads = 1;
+
+  cfg.snr_start_db = 5.f;
+  cfg.snr_stop_db = 5.f;
+  const phy::sim::SweepResult lo = phy::sim::run_pdsch_mimo_sweep(cfg, false);
+  cfg.snr_start_db = 20.f;
+  cfg.snr_stop_db = 20.f;
+  const phy::sim::SweepResult hi = phy::sim::run_pdsch_mimo_sweep(cfg, false);
+  CHECK(hi.metrics.at("cqi") > lo.metrics.at("cqi"));
+  CHECK(hi.metrics.at("mcs_qam_bits") >= lo.metrics.at("mcs_qam_bits"));
+  CHECK(hi.points[0].ber_sim < 0.5);
 }
 
 int main() {

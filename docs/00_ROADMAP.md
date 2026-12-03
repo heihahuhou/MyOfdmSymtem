@@ -80,11 +80,13 @@
 
 ---
 
-## M5 🧭 MIMO + 链路自适应
+## M5 ✅ MIMO + 链路自适应（v0.8.0）
 
-- 层映射（1~4 层）、码本预编码（38.214 Type I 单 panel，8 端口上限）。
-- CSI 反馈（CQI/PMI/RI）、CQI→MCS 映射、AMC、功率控制闭环。
-- 多用户/多小区快照干扰（叠加式）。
+- ✅ 层映射/预编码：`include/phy/mimo/`，DFT 基线码本（2/4/8 端口，1–4 层，正交性已测试）。
+- ✅ CSI 反馈（容量最大化的 PMI/RI + CQI）、CQI→MCS 映射、AMC、标量功率控制。
+- ✅ 多用户/多小区快照干扰（叠加式）。
+- ✅ 2×2 LDPC 编码空间复用链路：`phy_sim --sim pdsch_mimo`；ZF 接收 + 逐层有效噪声 LLR，AWGN/Rayleigh 可跑。
+- 边界：完整 38.214 Type I 双极化码本、多端口 DM-RS 非理想 CSI 估计尚未实现，见 `docs/KNOWN_ISSUES.md`。
 
 ---
 

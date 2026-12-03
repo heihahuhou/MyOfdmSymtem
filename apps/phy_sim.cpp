@@ -19,6 +19,7 @@
 #include "phy/sim/link_ofdm_awgn.h"
 #include "phy/sim/link_pdsch.h"
 #include "phy/sim/link_pdsch_coded.h"
+#include "phy/sim/link_pdsch_mimo.h"
 #include "phy/sim/link_pdcch.h"
 #include "phy/sim/link_lte_pdsch.h"
 #include "phy/sim/link_lte_pusch.h"
@@ -32,7 +33,7 @@ using namespace phy;
 
 namespace {
 
-constexpr const char* kVersion = "0.7.3 (M4 complete: PDCCH REG mapping aligned to spec)";
+constexpr const char* kVersion = "0.8.0 (M5 MIMO + link adaptation)";
 
 void print_usage() {
   std::printf(
@@ -44,7 +45,7 @@ void print_usage() {
       "  --out <dir>           output directory (default: results)\n"
       "  --sim <name>          sim type: ofdm_awgn | pdsch_tdl | pdsch_coded | ssb_search |\n"
       "                        ssb_full | pdcch | lte_pdsch | lte_pusch | lte_pdcch | phich |\n"
-      "                        pbch\n"
+      "                        pbch | pdsch_mimo\n"
       "                        (default: ofdm_awgn)\n"
       "  --name <str>          run name (determines output file names)\n"
       "  --qam <qpsk|16qam|64qam|256qam>\n"
@@ -61,6 +62,11 @@ void print_usage() {
       "  --doppler <hz>        (pdsch_tdl) Doppler frequency\n"
       "  --ds <ns>             (pdsch_tdl) delay spread for tdl_a\n"
       "  --dmrs-l0 <n>         (pdsch_tdl) DM-RS symbol index\n"
+      "  --n-tx <n> --n-rx <n> --layers <n>  (pdsch_mimo) antenna/layer counts\n"
+      "  --pmi <n>             (pdsch_mimo) precoder index; -1 = auto\n"
+      "  --amc <0|1>           (pdsch_mimo) CQI-driven MCS adaptation\n"
+      "  --sir-db <db>         (pdsch_mimo) interference level; >=90 disables\n"
+      "  --tx-power-db <db>    (pdsch_mimo) scalar TX power control\n"
       "  --phich-ng <1/6|1/2|1|2>  (phich) PHICH resource factor Ng\n"
       "  --info                print build/platform info and exit\n"
       "  -h, --help            show this help\n",
@@ -136,7 +142,8 @@ bool apply_cli(sim::LinkConfig& cfg, const std::map<std::string, std::string>& k
       } else if (k == "config" || k == "sim" || k == "channel" || k == "doppler" || k == "ds" || k == "dmrs-l0" ||
                  k == "fade-mode" || k == "est-smooth" || k == "code-rate" || k == "ldpc-iter" || k == "max-retx" ||
                  k == "transform-precoding" || k == "ncellid" || k == "ibar-ssb" || k == "Lssb" || k == "dci-len" ||
-                 k == "al" || k == "pdcch-sym" || k == "tbs" || k == "phich-ng") {
+                 k == "al" || k == "pdcch-sym" || k == "tbs" || k == "phich-ng" || k == "n-tx" || k == "n-rx" ||
+                 k == "layers" || k == "pmi" || k == "amc" || k == "sir-db" || k == "tx-power-db") {
         // handled elsewhere (apply_pdsch_cli / main)
       } else {
         err = "unknown option --" + k;
@@ -358,6 +365,77 @@ int main(int argc, char** argv) {
     catch (const std::exception& e) { std::cerr << "simulation failed: " << e.what() << "\n"; return 1; }
     std::printf("\n%s", sim::console_table(res).c_str());
     std::printf("\nelapsed %.2f s\n", res.elapsed_s);
+    return write_outputs(out_dir, res) ? 0 : 1;
+  }
+
+  if (sim_type == "pdsch_mimo") {
+    sim::PdschMimoConfig cfg;
+    cfg.name = "nr_pdsch_mimo_2x2";
+    cfg.ofdm.n_fft = 0;
+    cfg.ofdm.mu = 1;
+    cfg.ofdm.n_rb = 25;
+    cfg.ofdm.n_sym = 14;
+    cfg.qam = nr::Qam::kQPSK;
+    cfg.code_rate = 0.5;
+    cfg.n_tx = 2;
+    cfg.n_rx = 2;
+    cfg.n_layers = 2;
+    cfg.min_slots = 200;
+
+    if (!config_path.empty()) {
+      json::Value v;
+      std::string err;
+      if (!json::load_file(config_path, v, err)) { std::cerr << err << "\n"; return 1; }
+      try {
+        apply_ofdm_json(cfg, v);
+        if (v.has("code_rate")) cfg.code_rate = v["code_rate"].as_double(cfg.code_rate);
+        const json::Value& m = v["mimo"];
+        if (m.has("n_tx")) cfg.n_tx = m["n_tx"].as_int(cfg.n_tx);
+        if (m.has("n_rx")) cfg.n_rx = m["n_rx"].as_int(cfg.n_rx);
+        if (m.has("layers")) cfg.n_layers = m["layers"].as_int(cfg.n_layers);
+        if (m.has("pmi")) cfg.pmi = m["pmi"].as_int(cfg.pmi);
+        if (m.has("amc")) cfg.amc = m["amc"].as_bool(cfg.amc);
+        if (m.has("sir_db")) cfg.sir_db = static_cast<float>(m["sir_db"].as_double(cfg.sir_db));
+        if (m.has("tx_power_db")) cfg.tx_power_db = static_cast<float>(m["tx_power_db"].as_double(cfg.tx_power_db));
+        if (m.has("channel")) cfg.channel = m["channel"].as_string(cfg.channel);
+        if (m.has("dmrs_l0")) cfg.dmrs_l0 = m["dmrs_l0"].as_int(cfg.dmrs_l0);
+        if (m.has("ldpc_iter")) cfg.ldpc_iter = m["ldpc_iter"].as_int(cfg.ldpc_iter);
+      } catch (const std::exception& e) { std::cerr << "config error: " << e.what() << "\n"; return 1; }
+    }
+    std::string err;
+    if (!apply_cli(cfg, kv, out_dir, err)) { std::cerr << err << "\n"; return 2; }
+    if (const auto it = kv.find("n-tx"); it != kv.end()) cfg.n_tx = std::stoi(it->second);
+    if (const auto it = kv.find("n-rx"); it != kv.end()) cfg.n_rx = std::stoi(it->second);
+    if (const auto it = kv.find("layers"); it != kv.end()) cfg.n_layers = std::stoi(it->second);
+    if (const auto it = kv.find("pmi"); it != kv.end()) cfg.pmi = std::stoi(it->second);
+    if (const auto it = kv.find("amc"); it != kv.end())
+      cfg.amc = (it->second == "1" || it->second == "on" || it->second == "true");
+    if (const auto it = kv.find("sir-db"); it != kv.end()) cfg.sir_db = static_cast<float>(std::stod(it->second));
+    if (const auto it = kv.find("tx-power-db"); it != kv.end())
+      cfg.tx_power_db = static_cast<float>(std::stod(it->second));
+    if (const auto it = kv.find("code-rate"); it != kv.end()) cfg.code_rate = std::stod(it->second);
+    if (const auto it = kv.find("channel"); it != kv.end()) cfg.channel = it->second;
+    if (const auto it = kv.find("dmrs-l0"); it != kv.end()) cfg.dmrs_l0 = std::stoi(it->second);
+    if (const auto it = kv.find("ldpc-iter"); it != kv.end()) cfg.ldpc_iter = std::stoi(it->second);
+    finalize_common(cfg);
+
+    std::printf("PHYSim %s\n", kVersion);
+    std::printf("link  : %s\nwave  : CP-OFDM, mu=%d (%.0f kHz), n_fft=%d, n_rb=%d, n_sym=%d\n", cfg.name.c_str(),
+                cfg.ofdm.mu, cfg.ofdm.scs_khz(), cfg.ofdm.n_fft, cfg.ofdm.n_rb, cfg.ofdm.n_sym);
+    std::printf("mimo  : %dTx%dRx, layers=%d, pmi=%d, amc=%d, channel=%s, sir=%.1f dB, tx_power=%.1f dB\n", cfg.n_tx,
+                cfg.n_rx, cfg.n_layers, cfg.pmi, cfg.amc ? 1 : 0, cfg.channel.c_str(), cfg.sir_db, cfg.tx_power_db);
+    std::printf("sweep : SNR %.1f..%.1f dB step %.1f, min_slots=%d\n\n", cfg.snr_start_db, cfg.snr_stop_db,
+                cfg.snr_step_db, cfg.min_slots);
+
+    sim::SweepResult res;
+    try { res = sim::run_pdsch_mimo_sweep(cfg, true); }
+    catch (const std::exception& e) { std::cerr << "simulation failed: " << e.what() << "\n"; return 1; }
+    std::printf("\n%s", sim::console_table(res).c_str());
+    if (res.metrics.count("cqi"))
+      std::printf("\nCSI   : CQI=%d, Qm=%d, R=%.2f, SE=%.2f bps/Hz\n", static_cast<int>(res.metrics["cqi"]),
+                  static_cast<int>(res.metrics["mcs_qam_bits"]), res.metrics["code_rate"],
+                  res.metrics["spectral_efficiency"]);
+    std::printf("elapsed %.2f s\n", res.elapsed_s);
     return write_outputs(out_dir, res) ? 0 : 1;
   }
 

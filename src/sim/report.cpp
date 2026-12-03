@@ -50,6 +50,14 @@ std::string to_json(const SweepResult& r) {
   o << "  \"n_sym\": " << r.n_sym << ",\n";
   o << "  \"elapsed_s\": " << fmt("%.3f", r.elapsed_s) << ",\n";
   o << "  \"throughput_mbps\": " << fmt("%.3f", r.throughput_mbps) << ",\n";
+  o << "  \"metrics\": {";
+  bool first_metric = true;
+  for (const auto& [k, v] : r.metrics) {
+    if (!first_metric) o << ", ";
+    o << "\"" << k << "\": " << fmt("%.6f", v);
+    first_metric = false;
+  }
+  o << "},\n";
   o << "  \"points\": [\n";
   for (std::size_t i = 0; i < r.points.size(); ++i) {
     const auto& p = r.points[i];
